@@ -7,6 +7,22 @@ typedef struct ObjTriangle {
     Vec3i corners[3]; // each is {v, vt, vn}
 } ObjTriangle;
 
+typedef struct Material {
+    Vec3 ambient;
+    Vec3 diffuse;
+    Vec3 specular;
+    float shininess;
+    float ambientFactor;
+    float diffuseFactor;
+    float specularFactor;
+    float ambient_relect;
+    float diffuse_relect;
+    float i_n;
+    float specular_relect;
+    float r_v;
+    
+} Material;
+
 typedef struct Model {
     // Model geometry data
     int vertexCount;
@@ -15,7 +31,7 @@ typedef struct Model {
     // DONE(student): Add more vertex attributes
     Vec2 *texturecoords;
     ObjTriangle* triangles;
-    
+    Material *materials;
     // Model transformation data
     Vec3 position;
     bool hidden;
@@ -203,6 +219,8 @@ static ObjTriangle ParseNextTriangle(const char *str, int *start, int len) {
     *start = i;
     return triangle;
 }
+
+
 // Helper functions end
 
 Model LoadModelFromObjFile(const char *filename) {

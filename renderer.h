@@ -86,6 +86,23 @@ bool TriangleBehindCamera(Vec3 v1_model, Vec3 v2_model, Vec3 v3_model, Mat4 from
     if(CameraBehind(v3_world, fromWorldToCamera, zNear)) return true;
     return false;
 }
+static void PhongShadingCalculation(Scene *scene, Model *model, int triangleIndex, Vec3 *color){
+    // DO(student): Implement Phong shading calculation
+    // Use the model's material properties and the scene's lights to compute the color at the triangle's center
+    // Store the result in the provided color pointer
+    // Note: You may need to calculate the triangle's center and normal for this calculation
+    float ambientFactor = model->materials[triangleIndex].ambientFactor; // Example usage of material property
+    float intensity = model->materials[triangleIndex].shininess; // Example usage of material property
+    model->materials[triangleIndex].ambient = V3MulS(model->materials[triangleIndex].ambient, ambientFactor);
+    float diffuse = model->materials[triangleIndex].diffuseFactor; // Example usage of material property
+    
+}
+bool PhongShadingEnabled(Scene *scene){
+    for(int i=0; i<arrlen(scene->models); i++){
+        if(scene->models[i].showFaceNormals || scene->models[i].showVertexNormals) return false;
+    }
+    return true;
+}
 
 //-------------------Drawing Functions---------------------------------------------------------------------
 
