@@ -358,6 +358,214 @@ static void DrawCameraOrientationGizmo(Camera *camera, int x, int y) {
     }
 }
 
+static void RotateLightView(Light *light, Vec3 axis, float angle)
+{
+    Vec3 viewDirection = V3Sub(light->Target, light->Position);
+    if (V3Length(viewDirection) < EPSILON)
+        return;
+
+    // Rotate the view direction AND the up vector together, so they never become parallel
+    Mat4 R = M4Rotate(angle, axis);
+    light->Target = V3Add(light->Position, M4MulV3(R, viewDirection));
+    light->up = M4MulV3(R, light->up); // pure rotation (no translation), safe for directions
+}
+
+static Vec3 LightRelativeMovement(Light *light, Vec3 movement)
+{
+    Vec3 forward = V3Normalize(V3Sub(light->Target, light->Position));
+    if (V3Length(forward) < EPSILON)
+        return (Vec3){0};
+
+    Vec3 worldUp = light->up;
+    Vec3 right = V3Cross(forward, worldUp);
+    if (V3Length(right) < EPSILON)
+        right = (Vec3){1.f, 0.f, 0.f};
+    right = V3Normalize(right);
+    Vec3 up = V3Normalize(V3Cross(right, forward));
+
+    Vec3 result = V3Add(V3MulS(right, movement.x),
+                        V3Add(V3MulS(up, movement.y), V3MulS(forward, movement.z)));
+    if (V3Length(result) > 1.f)
+        result = V3Normalize(result);
+    return result;
+}
+
+static void OrbitLight(Light *light, float yaw, float pitch)
+{
+    Vec3 offset = V3Sub(light->Position, light->Target);
+    if (V3Length(offset) < EPSILON)
+        return;
+
+    Vec3 up = V3Normalize(light->up);
+    if (V3Length(up) < EPSILON)
+        up = (Vec3){0.f, 1.f, 0.f};
+
+    Mat4 rotation = M4Rotate(yaw, up);
+    offset = M4MulV3(rotation, offset);
+    up = V3Normalize(M4MulV3(rotation, up));
+
+    Vec3 forward = V3Normalize(V3MulS(offset, -1.f));
+    Vec3 right = V3Normalize(V3Cross(forward, up));
+    if (V3Length(right) < EPSILON)
+        return;
+
+    float currentPitch = asinf(CLAMP(V3Dot(forward, up), -1.f, 1.f));
+    float targetPitch = CLAMP(currentPitch + pitch, -1.5533f, 1.5533f);
+    rotation = M4Rotate(targetPitch - currentPitch, right);
+    offset = M4MulV3(rotation, offset);
+    up = V3Normalize(M4MulV3(rotation, up));
+
+    light->Position = V3Add(light->Target, offset);
+    light->up = up;
+}
+
+static void PanLight(Light *light, float deltaX, float deltaY, int viewportHeight)
+{
+    Vec3 forward = V3Normalize(V3Sub(light->Target, light->Position));
+    Vec3 right = V3Normalize(V3Cross(forward, light->up));
+    if (V3Length(right) < EPSILON || viewportHeight <= 0)
+        return;
+    Vec3 up = V3Normalize(V3Cross(right, forward));
+
+    float worldPerPixel;
+    if (light->projectionType == PERSPECTIVE)
+    {
+        float distance = V3Length(V3Sub(light->Target, light->Position));
+        float fov = CLAMP(light->fov, 0.0873f, 2.9671f);
+        worldPerPixel = 2.f * distance * tanf(fov * 0.5f) / viewportHeight;
+    }
+    else
+    {
+        worldPerPixel = (light->yBounds.y - light->yBounds.x) / viewportHeight;
+    }
+
+    Vec3 movement = V3Add(V3MulS(right, -deltaX * worldPerPixel),
+                          V3MulS(up, deltaY * worldPerPixel));
+    light->Position = V3Add(light->Position, movement);
+    light->Target = V3Add(light->Target, movement);
+}
+
+static void ZoomLight(Light *light, float wheel)
+{
+    if (wheel == 0.f)
+        return;
+
+    float factor = powf(0.9f, wheel);
+    if (light->projectionType == PERSPECTIVE)
+    {
+        Vec3 offset = V3Sub(light->Position, light->Target);
+        float distance = V3Length(offset);
+        if (distance < EPSILON)
+            return;
+        distance = CLAMP(distance * factor, 0.01f, 100000.f);
+        light->Position = V3Add(light->Target, V3MulS(V3Normalize(offset), distance));
+    }
+    else
+    {
+        float centerX = (light->xBounds.x + light->xBounds.y) * 0.5f;
+        float centerY = (light->yBounds.x + light->yBounds.y) * 0.5f;
+        float halfWidth = CLAMP((light->xBounds.y - light->xBounds.x) * 0.5f * factor, 0.005f, 100000.f);
+        float halfHeight = CLAMP((light->yBounds.y - light->yBounds.x) * 0.5f * factor, 0.005f, 100000.f);
+        light->xBounds = (Vec2){centerX - halfWidth, centerX + halfWidth};
+        light->yBounds = (Vec2){centerY - halfHeight, centerY + halfHeight};
+    }
+}
+
+static bool FrameLightOnModel(Light *light, const Model *model)
+{
+    int vertexCount = arrlen(model->vertices);
+    if (vertexCount == 0)
+        return false;
+
+    Mat4 translation = M4Identity();
+    translation.s03 = model->position.x;
+    translation.s13 = model->position.y;
+    translation.s23 = model->position.z;
+    Mat4 rotationX = M4Eq(model->Rx, (Mat4){0}) ? M4Identity() : model->Rx;
+    Mat4 rotationY = M4Eq(model->Ry, (Mat4){0}) ? M4Identity() : model->Ry;
+    Mat4 rotationZ = M4Eq(model->Rz, (Mat4){0}) ? M4Identity() : model->Rz;
+    Mat4 modelToWorld = M4MulM4(translation,
+                                M4MulM4(rotationZ,
+                                        M4MulM4(rotationY,
+                                                M4MulM4(rotationX, M4ScaleV3(model->scale)))));
+
+    Vec3 first = M4MulV3(modelToWorld, model->vertices[0]);
+    Vec3 minimum = first;
+    Vec3 maximum = first;
+    for (int i = 1; i < vertexCount; ++i)
+    {
+        Vec3 vertex = M4MulV3(modelToWorld, model->vertices[i]);
+        minimum.x = MIN(minimum.x, vertex.x);
+        minimum.y = MIN(minimum.y, vertex.y);
+        minimum.z = MIN(minimum.z, vertex.z);
+        maximum.x = MAX(maximum.x, vertex.x);
+        maximum.y = MAX(maximum.y, vertex.y);
+        maximum.z = MAX(maximum.z, vertex.z);
+    }
+
+    Vec3 center = V3MulS(V3Add(minimum, maximum), 0.5f);
+    float radius = 0.f;
+    for (int i = 0; i < vertexCount; ++i)
+    {
+        Vec3 vertex = M4MulV3(modelToWorld, model->vertices[i]);
+        radius = MAX(radius, V3Length(V3Sub(vertex, center)));
+    }
+    radius = MAX(radius, 0.01f);
+
+    Vec3 forward = V3Normalize(V3Sub(light->Target, light->Position));
+    if (V3Length(forward) < EPSILON)
+        forward = (Vec3){0.f, 0.f, -1.f};
+
+    float distance;
+    if (light->projectionType == PERSPECTIVE)
+    {
+        float fov = CLAMP(light->fov, 0.0873f, 2.9671f);
+        distance = radius * 1.2f / sinf(fov * 0.5f);
+    }
+    else
+    {
+        float halfExtent = radius * 1.2f;
+        light->xBounds = (Vec2){-halfExtent, halfExtent};
+        light->yBounds = (Vec2){-halfExtent, halfExtent};
+        distance = radius * 2.f;
+    }
+
+    light->Target = center;
+    light->Position = V3Sub(center, V3MulS(forward, distance));
+    light->zBounds.y = MIN(light->zBounds.y > 0.f ? light->zBounds.y : 0.1f,
+                           MAX(0.005f, (distance - radius) * 0.5f));
+    light->zBounds.x = MAX(light->zBounds.x, distance + radius * 2.f);
+    return true;
+}
+
+static void DrawLightOrientationGizmo(Light *light, int x, int y)
+{
+    Vec3 forward = V3Normalize(V3Sub(light->Target, light->Position));
+    Vec3 right = V3Normalize(V3Cross(forward, light->up));
+    if (V3Length(right) < EPSILON)
+        return;
+    Vec3 up = V3Normalize(V3Cross(right, forward));
+
+    DrawCircle(x, y, 30.f, (Color){20, 24, 32, 220});
+    DrawCircleLines(x, y, 30.f, (Color){110, 120, 132, 255});
+
+    const Vec3 axes[] = {{1.f, 0.f, 0.f}, {0.f, 1.f, 0.f}, {0.f, 0.f, 1.f}};
+    const char *labels[] = {"X", "Y", "Z"};
+    const Color colors[] = {
+        (Color){235, 90, 90, 255},
+        (Color){100, 220, 130, 255},
+        (Color){100, 160, 255, 255}};
+    for (int i = 0; i < 3; ++i)
+    {
+        float screenX = V3Dot(axes[i], right);
+        float screenY = -V3Dot(axes[i], up);
+        Vector2 end = {(float)x + screenX * 22.f, (float)y + screenY * 22.f};
+        DrawLineEx((Vector2){(float)x, (float)y}, end, 2.f, colors[i]);
+        DrawCircle((int)end.x, (int)end.y, 3.f, colors[i]);
+        DrawText(labels[i], (int)end.x + 3, (int)end.y - 5, 10, colors[i]);
+    }
+}
+
 static void Tooltip(const char *label, int x, int y) {
     GuiSetTooltip(label);
     GuiEnableTooltip();
@@ -388,7 +596,7 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
     static int activeBoxId = -1;
 
     // What WASD/arrows/mouse-drag control. Only one at a time; camera by default.
-    static enum { KB_NONE, KB_MODEL, KB_CAMERA } kbTarget = KB_CAMERA;
+    static enum { KB_NONE, KB_MODEL, KB_CAMERA, KB_LIGHT } kbTarget = KB_CAMERA;
     int boxCounter = 0;
     bool activateBox = false;
     
@@ -1337,6 +1545,474 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                     }
 
                     bool active = cameraIndex == scene->activeCameraIndex;
+
+                    Color backColor = GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR));
+                    Color textColor = GetColor(GuiGetStyle(DEFAULT, TEXT));
+                    int border = 0;
+                    if (active)
+                    {
+                        backColor = GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_PRESSED));
+                        textColor = GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_PRESSED));
+                    }
+                    else if (hovered)
+                    {
+                        backColor = GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_FOCUSED));
+                        textColor = GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_FOCUSED));
+                    }
+                    if (hovered)
+                        border = 2;
+
+                    GuiDrawRectangle(rect, border, GetColor(GuiGetStyle(DEFAULT, BORDER_COLOR_FOCUSED)), backColor);
+                    GuiDrawText(label, rect, TEXT_ALIGN_LEFT, textColor);
+                }
+
+                scrollTop += rowHeight + 2;
+            }
+            EndScissorMode();
+
+            if (lock)
+                GuiUnlock();
+        }
+    }
+
+    static bool showLightControls = true;
+    {
+        uiTop += margin; // spacing after the model section
+        Rectangle rect = (Rectangle){uiLeft - margin / 2, uiTop + margin / 2, margin, margin};
+        GuiCheckBox(rect, NULL, &showLightControls);
+
+        GuiLine((Rectangle){uiLeft + margin, uiTop + margin, uiWidth - margin * 2, 0}, "Light Controls");
+        uiTop += 2 * margin;
+    }
+
+    if (!GuiIsLocked() &&
+        0 <= scene->activeLightIndex &&
+        scene->activeLightIndex < arrlen(scene->lights))
+    {
+        Light *light = &scene->lights[scene->activeLightIndex];
+        static bool mouseOrbiting = false;
+        static bool mousePanning = false;
+        Vector2 mouse = GetMousePosition();
+        bool mouseOverViewport = !CheckCollisionPointRec(mouse, uiRect) &&
+                                 !CheckCollisionPointRec(mouse, (Rectangle){0, 0, 20, 20});
+        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+        {
+            mouseOrbiting = mouseOverViewport && kbTarget != KB_MODEL;
+        }
+        if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT) ||
+            IsMouseButtonPressed(MOUSE_BUTTON_MIDDLE))
+        {
+            mousePanning = mouseOverViewport;
+        }
+        if (!IsMouseButtonDown(MOUSE_BUTTON_LEFT))
+            mouseOrbiting = false;
+        if (!IsMouseButtonDown(MOUSE_BUTTON_RIGHT) &&
+            !IsMouseButtonDown(MOUSE_BUTTON_MIDDLE))
+            mousePanning = false;
+
+        if (mouseOrbiting && IsMouseButtonDown(MOUSE_BUTTON_LEFT))
+        {
+            Vector2 d = GetMouseDelta();
+            float sens = 0.005f;
+            OrbitLight(light, d.x * sens, -d.y * sens);
+        }
+        if (mousePanning && (IsMouseButtonDown(MOUSE_BUTTON_RIGHT) ||
+                             IsMouseButtonDown(MOUSE_BUTTON_MIDDLE)))
+        {
+            Vector2 d = GetMouseDelta();
+            PanLight(light, d.x, d.y, GetScreenHeight());
+        }
+        if (mouseOverViewport)
+        {
+            ZoomLight(light, GetMouseWheelMove());
+        }
+    }
+
+    if (showLightControls)
+    {
+
+        {
+            int right = uiRect.x + uiRect.width - margin;
+            Rectangle rect = (Rectangle){right - iconButtonSize, uiTop, iconButtonSize, iconButtonSize};
+
+            if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+            {
+                tooltip = "Control active light with keyboard";
+            }
+
+            bool controlActiveLightWithKeyboard = (kbTarget == KB_LIGHT);
+            GuiToggle(rect, GuiIconText(ICON_PLAYER, NULL), &controlActiveLightWithKeyboard);
+            if (controlActiveLightWithKeyboard)
+                kbTarget = KB_LIGHT; // turning it on takes control from the model
+            else if (kbTarget == KB_LIGHT)
+                kbTarget = KB_NONE; // turning it off releases control
+            static bool moveLightRelativeToView = false;
+            rect = (Rectangle){right - iconButtonSize - 66, uiTop, 64, iconButtonSize};
+            if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+            {
+                tooltip = "Choose world or view-relative keyboard movement";
+            }
+            GuiToggle(rect, moveLightRelativeToView ? "View" : "World",
+                      &moveLightRelativeToView);
+
+            if (!GuiIsLocked() &&
+                0 <= scene->activeLightIndex &&
+                scene->activeLightIndex < arrlen(scene->lights))
+            {
+                Light *light = &scene->lights[scene->activeLightIndex];
+                if (controlActiveLightWithKeyboard)
+                {
+                    Vec3 movement = {0};
+                    if (IsKeyDown(KEY_W))
+                        movement.z += scene->step;
+                    if (IsKeyDown(KEY_S))
+                        movement.z -= scene->step;
+                    if (IsKeyDown(KEY_A))
+                        movement.x -= scene->step;
+                    if (IsKeyDown(KEY_D))
+                        movement.x += scene->step;
+                    if (IsKeyDown(KEY_Q))
+                        movement.y += scene->step;
+                    if (IsKeyDown(KEY_E))
+                        movement.y -= scene->step;
+                    if (moveLightRelativeToView)
+                    {
+                        movement = LightRelativeMovement(light, movement);
+                    }
+                    light->Position = V3Add(light->Position, movement);
+
+                    // Rotation around the light's own axes: yaw around 'up', pitch around 'right'
+                    Vec3 fwd = V3Normalize(V3Sub(light->Target, light->Position));
+                    Vec3 right = V3Normalize(V3Cross(fwd, light->up));
+
+                    // Arrow keys
+                    float rot = 0.03f; // radians per frame (~1.8 deg)
+                    if (IsKeyDown(KEY_LEFT))
+                        RotateLightView(light, light->up, rot);
+                    if (IsKeyDown(KEY_RIGHT))
+                        RotateLightView(light, light->up, -rot);
+                    if (IsKeyDown(KEY_UP))
+                        RotateLightView(light, right, rot);
+                    if (IsKeyDown(KEY_DOWN))
+                        RotateLightView(light, right, -rot);
+                }
+            }
+        }
+
+        { // Transform controls for the active light
+            Light dummyLight = {0};
+            Light *activeLight = NULL;
+            static bool lock = false;
+
+            if (0 < arrlen(scene->lights) && 0 <= scene->activeLightIndex && scene->activeLightIndex < arrlen(scene->lights))
+            {
+                activeLight = &scene->lights[scene->activeLightIndex];
+                lock = false;
+            }
+            else
+            {
+                // If there's no active model selected, we want to draw the same UI but locked
+                // so we have a dummy model to prevent illegal pointer access when drawing the GUI
+                activeLight = &dummyLight;
+
+                // We want to lock only if the gui is not already locked so we don't unlock it later
+                // if it was intended to stay locked (for example if the file dialog is open)
+                lock = !GuiIsLocked();
+            }
+            if (lock)
+                GuiLock();
+
+            float rowHeight = 16;
+            float controlTop = uiTop;
+
+            float left = uiLeft + margin;
+            {
+                const char *label = "position: ";
+                Rectangle rect = (Rectangle){left, uiTop, 100, 16};
+                GuiDrawText(label, rect, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                left += rect.width + 2;
+
+                BOX_FLOAT(&activeLight->Position.x, &left, uiTop, "Drag vertically to edit the X position");
+                BOX_FLOAT(&activeLight->Position.y, &left, uiTop, "Drag vertically to edit the Y position");
+                BOX_FLOAT(&activeLight->Position.z, &left, uiTop, "Drag vertically to edit the Z position");
+            }
+            {
+                const char *label = "target: ";
+                Rectangle rect = (Rectangle){uiLeft + margin, uiTop + rowHeight, 100, 16};
+                GuiDrawText(label, rect, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(DEFAULT, TEXT)));
+
+                float targetLeft = rect.x + rect.width + 2;
+                BOX_FLOAT(&activeLight->Target.x, &targetLeft, uiTop + rowHeight, NULL);
+                BOX_FLOAT(&activeLight->Target.y, &targetLeft, uiTop + rowHeight, NULL);
+                BOX_FLOAT(&activeLight->Target.z, &targetLeft, uiTop + rowHeight, NULL);
+            }
+            uiTop += rowHeight + rowHeight;
+            {
+                Rectangle rect = (Rectangle){uiLeft + margin, uiTop + rowHeight, 100, 16};
+                {
+                    int projectionRows;
+
+                    if (activeLight->projectionType == PERSPECTIVE)
+                    {
+                        Rectangle rect = (Rectangle){uiLeft + margin, uiTop, 100, 16};
+                        GuiDrawText("FOV (radians):", rect, TEXT_ALIGN_LEFT,
+                                    GetColor(GuiGetStyle(DEFAULT, TEXT)));
+
+                        float fieldLeft = rect.x + rect.width + 2;
+                        BOX_FLOAT(&activeLight->fov, &fieldLeft, uiTop,
+                                  "Field of view in radians");
+
+                        projectionRows = 1;
+                    }
+                    else
+                    {
+                        Rectangle rect = (Rectangle){uiLeft + margin, uiTop, 100, 16};
+                        float fieldLeft = rect.x + rect.width + 2;
+
+                        GuiDrawText("X left/right:", rect, TEXT_ALIGN_LEFT,
+                                    GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                        BOX_FLOAT(&activeLight->xBounds.x, &fieldLeft, uiTop, "Left bound");
+                        BOX_FLOAT(&activeLight->xBounds.y, &fieldLeft, uiTop, "Right bound");
+
+                        rect.y += rowHeight;
+                        fieldLeft = rect.x + rect.width + 2;
+                        GuiDrawText("Y bottom/top:", rect, TEXT_ALIGN_LEFT,
+                                    GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                        BOX_FLOAT(&activeLight->yBounds.x, &fieldLeft, uiTop + rowHeight, "Bottom bound");
+                        BOX_FLOAT(&activeLight->yBounds.y, &fieldLeft, uiTop + rowHeight, "Top bound");
+
+                        rect.y += rowHeight;
+                        fieldLeft = rect.x + rect.width + 2;
+                        GuiDrawText("Z far/near:", rect, TEXT_ALIGN_LEFT,
+                                    GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                        BOX_FLOAT(&activeLight->zBounds.x, &fieldLeft, uiTop + 2 * rowHeight, "Far plane");
+                        BOX_FLOAT(&activeLight->zBounds.y, &fieldLeft, uiTop + 2 * rowHeight, "Near plane");
+
+                        projectionRows = 3;
+                    }
+
+                    uiTop += projectionRows * rowHeight;
+                }
+            }
+
+            // TODO(student) ...DONE ROTATION
+            {
+                static float rotationDegrees = 90.f;
+                const char *label = "Rotate (deg):";
+                left = uiLeft + margin;
+                Rectangle labelRect = (Rectangle){left, uiTop, 88, 16};
+                GuiDrawText(label, labelRect, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                left += labelRect.width + 2;
+                BOX_FLOAT(&rotationDegrees, &left, uiTop, "Rotation angle in degrees");
+                float angle = rotationDegrees * 0.01745329252f;
+
+                Rectangle rect = (Rectangle){left, uiTop, 24, 16};
+                if (GuiButton(rect, "X+"))
+                    RotateLightView(activeLight, (Vec3){1.f, 0.f, 0.f}, angle);
+                left += rect.width + 1;
+                rect.x = left;
+                if (GuiButton(rect, "X-"))
+                    RotateLightView(activeLight, (Vec3){1.f, 0.f, 0.f}, -angle);
+                left += rect.width + 1;
+
+                rect.x = left;
+                if (GuiButton(rect, "Y+"))
+                    RotateLightView(activeLight, (Vec3){0.f, 1.f, 0.f}, angle);
+                left += rect.width + 1;
+                rect.x = left;
+                if (GuiButton(rect, "Y-"))
+                    RotateLightView(activeLight, (Vec3){0.f, 1.f, 0.f}, -angle);
+                left += rect.width + 1;
+
+                rect.x = left;
+                if (GuiButton(rect, "Z+"))
+                    RotateLightView(activeLight, (Vec3){0.f, 0.f, 1.f}, angle);
+                left += rect.width + 1;
+                rect.x = left;
+                if (GuiButton(rect, "Z-"))
+                    RotateLightView(activeLight, (Vec3){0.f, 0.f, 1.f}, -angle);
+                left += rect.width + 3;
+
+                rect = (Rectangle){left, uiTop, 88, 16};
+                if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                {
+                    tooltip = "Frame the selected model (F)";
+                }
+                bool hasActiveModel = 0 <= scene->activeModelIndex &&
+                                      scene->activeModelIndex < arrlen(scene->models);
+                if (GuiButton(rect, "Frame Model") && hasActiveModel)
+                {
+                    FrameLightOnModel(activeLight, &scene->models[scene->activeModelIndex]);
+                }
+            }
+            uiTop += rowHeight;
+
+            if (activeLight == &dummyLight)
+            {
+                Rectangle rect = (Rectangle){uiLeft - margin, controlTop - margin / 2, uiWidth, uiTop - controlTop + margin};
+                int textAlignStyle = GuiGetStyle(DEFAULT, TEXT_ALIGNMENT_VERTICAL);
+
+                GuiSetStyle(DEFAULT, TEXT_ALIGNMENT_VERTICAL, TEXT_ALIGN_MIDDLE);
+
+                Color backcolor = GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_DISABLED));
+                backcolor.a = 230;
+                GuiDrawRectangle(rect, 2,
+                                 GetColor(GuiGetStyle(BORDER, BORDER_COLOR_DISABLED)),
+                                 backcolor);
+                GuiDrawText("No light selected", rect, TEXT_ALIGN_CENTER,
+                            GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_DISABLED)));
+
+                GuiSetStyle(DEFAULT, TEXT_ALIGNMENT_VERTICAL, textAlignStyle);
+            }
+            uiTop += margin;
+
+            if (lock)
+                GuiUnlock();
+        }
+
+        { // Light list controls
+            int rowHeight = 2 * margin;
+            int itemCount = 6;
+            int lightCount = arrlen(scene->lights);
+
+            { // Always-visible "Add Light" button
+                Rectangle rect = (Rectangle){uiLeft + margin, uiTop, 100, 2 * margin};
+                if (GuiButton(rect, "Add Light"))
+                {
+                    bool hasActive = 0 <= scene->activeLightIndex && scene->activeLightIndex < lightCount;
+                    Light light;
+                    if (hasActive)
+                    {
+                        // Copy the active light and shift it 2 units to its right
+                        light = scene->lights[scene->activeLightIndex];
+                        Vec3 fwd = V3Normalize(V3Sub(light.Target, light.Position));
+                        Vec3 right = V3Normalize(V3Cross(fwd, light.up));
+                        Vec3 offset = V3MulS(right, 2.f);
+                        light.Position = V3Add(light.Position, offset);
+                        light.Target = V3Add(light.Target, offset);
+                        light.hidden = false;
+                    }
+                    else
+                    {
+                        light = DefaultLight();
+                    }
+                    AddLight(scene, light);
+                    lightCount = arrlen(scene->lights);
+                    // Keep the current view, only make the new light active if nothing was active
+                    if (!hasActive)
+                        scene->activeLightIndex = lightCount - 1;
+                }
+                uiTop += 2 * margin + 2;
+            }
+
+            static Rectangle lightPanelView = {0};
+            Rectangle scrollRect = (Rectangle){uiLeft - 1, uiTop - 1, uiWidth - 2 * margin + 2, itemCount * (rowHeight + 2)};
+            Rectangle contentRect = scrollRect;
+            contentRect.x += 1;
+            contentRect.y += 1;
+            int scrollBarWidth = GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH) + 2 * GuiGetStyle(DEFAULT, BORDER_WIDTH);
+            contentRect.width -= scrollBarWidth + 2;
+            contentRect.height = lightCount * (rowHeight + 2);
+            static Vector2 panelScroll = {0, 0};
+            GuiScrollPanel(scrollRect, NULL, contentRect, &panelScroll, &lightPanelView);
+            int scrollTop = contentRect.y + panelScroll.y;
+
+            if (contentRect.height < scrollRect.height)
+            {
+                GuiDrawRectangle((Rectangle){scrollRect.x + scrollRect.width - scrollBarWidth, scrollRect.y + 1, scrollBarWidth - 1, scrollRect.height - 2}, 0, WHITE, GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_NORMAL)));
+            }
+
+            uiTop += scrollRect.height + 2;
+            bool lock = !CheckCollisionPointRec(GetMousePosition(), scrollRect) && !GuiIsLocked();
+            if (lock)
+                GuiLock();
+
+            BeginScissorMode(lightPanelView.x, lightPanelView.y, lightPanelView.width, lightPanelView.height);
+
+            for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex)
+            {
+                Light *light = &scene->lights[lightIndex];
+
+                int left = contentRect.x;
+                int right = contentRect.x + contentRect.width;
+
+                {
+                    Rectangle rect = (Rectangle){left, scrollTop, 2 * margin, 2 * margin};
+                    left += rect.width + 2;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                    {
+                        tooltip = "Hide/Show Light";
+                    }
+
+                    GuiToggle(rect, GuiIconText(light->hidden ? ICON_EYE_OFF : ICON_EYE_ON, NULL), &light->hidden);
+                }
+                {
+                    Rectangle rect = (Rectangle){left, scrollTop, 2 * margin, 2 * margin};
+                    left += rect.width + 2;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                    {
+                        tooltip = "Projection type: Perspective/Orthographic";
+                    }
+                    bool isPerspective = light->projectionType == PERSPECTIVE;
+                    GuiToggle(rect, isPerspective ? "P" : "O", &isPerspective); // short label: full name is in the tooltip
+                    light->projectionType = isPerspective ? PERSPECTIVE : ORTHOGRAPHIC;
+                }
+                {
+                    Rectangle rect = (Rectangle){right - 2 * margin, scrollTop, 2 * margin, 2 * margin};
+                    right -= rect.width + 2;
+
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                    {
+                        tooltip = "Delete Light";
+                    }
+
+                    if (GuiButton(rect, GuiIconText(ICON_BIN, NULL)))
+                    {
+                        arrdel(scene->lights, lightIndex);
+                        --lightCount;
+
+                        if (lightCount == 0)
+                        {
+                            scene->activeLightIndex = -1;
+                        }
+                        else if (scene->activeLightIndex == lightIndex)
+                        {
+                            scene->activeLightIndex =
+                                lightIndex < lightCount ? lightIndex : lightCount - 1;
+                        }
+                        else if (scene->activeLightIndex > lightIndex)
+                        {
+                            --scene->activeLightIndex;
+                        }
+
+                        // Stop here: the next light's delete button would sit at the same spot and also
+                        // fire this frame deleting everything.
+                        break;
+                    }
+                }
+                {
+                    const char *label = TextFormat(" Light %3d", lightIndex);
+                    Rectangle rect = (Rectangle){left, scrollTop, right - left, 2 * margin};
+
+                    bool hovered = false;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                    {
+                        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+                        {
+                            if (scene->activeLightIndex != lightIndex)
+                            {
+                                scene->activeLightIndex = lightIndex;
+                            }
+                            else
+                            {
+                                scene->activeLightIndex = -1;
+                            }
+                        }
+
+                        hovered = true;
+                    }
+
+                    bool active = lightIndex == scene->activeLightIndex;
 
                     Color backColor = GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR));
                     Color textColor = GetColor(GuiGetStyle(DEFAULT, TEXT));

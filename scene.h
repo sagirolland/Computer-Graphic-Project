@@ -9,6 +9,24 @@ typedef enum {
     PERSPECTIVE = 1,
 } ProjectionType;
 
+typedef struct Light{
+    Vec3 Position;
+    Vec3 color;
+    float intensity;
+    bool hidden;
+    Vec3 Target;
+    Vec2 xBounds; // left, right
+    Vec2 yBounds; // bottom, top
+    Vec2 zBounds; // zFar, zNear
+    Vec3 up;
+    // Vec3 euclideanBasis[3];
+    // Vec4 homogeneousBasis[4];
+    Mat4 viewMatrix;
+    ProjectionType projectionType;
+
+    float fov;
+} Light;
+
 typedef struct Camera {
     Vec3 Position;
     Vec3 Target;
@@ -28,10 +46,11 @@ typedef struct Camera {
 typedef struct Scene {
     Model *models;
     Camera *cameras;
+    Light *lights;
 	
 	int activeModelIndex;
 	int activeCameraIndex;
-    
+    int activeLightIndex;
     bool advanceTime;
     float step;
 } Scene;
@@ -41,7 +60,10 @@ void AddModel(Scene *scene, Model model);
 void RemoveModel(Scene *scene, int modelIndex);
 void AddCamera(Scene *scene, Camera camera);
 void RemoveCamera(Scene *scene, int cameraIndex);
+void AddLight(Scene *scene, Light light);
+void RemoveLight(Scene *scene, int lightIndex);
 Camera DefaultCamera(void);
+Light DefaultLight(void);
 
 #endif // SCENE_HEADER
 
@@ -79,6 +101,26 @@ Camera DefaultCamera(void) {
         .zBounds = {100.f, 0.1f},  // (far, near)   
         .projectionType = PERSPECTIVE,
         .fov = 1.0472f,             // 60° in radians
+    };
+}
+
+void AddLight(Scene *scene, Light light)
+{
+    arrput(scene->lights, light);
+}
+
+void RemoveLight(Scene *scene, int lightIndex)
+{
+    arrdel(scene->lights, lightIndex);
+}
+
+// scene.h (implementation section)
+Light DefaultLight(void)
+{
+    return (Light){
+        .Position = {0, 0, 0},
+        .color = {1, 1, 1},
+        .intensity = 10.0f
     };
 }
 
