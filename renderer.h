@@ -491,7 +491,7 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
                 }
             }
         }
-
+        
         if (model.showBoundingBox)
         {
             // Here we draw the bounding box: 12 lines connecting the 8 corners to form the box
@@ -519,7 +519,56 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
                             LineDraw(renderer, c[i].x, c[i].y, c[i | b].x, c[i | b].y, white);
         }
     }
+    // Draw active light source
+    int lightCount = arrlen(scene->lights);
 
+    for (int i = 0; i < lightCount; ++i)
+    {
+        Light *light = &scene->lights[i];
+
+        if (light->hidden)
+            continue;
+
+        if (CameraBehind(light->Position,
+                         fromWorldToCamera,
+                         camera->zBounds.y))
+            continue;
+
+        Vec3 lightScreen = worldToScreen(
+            light->Position,
+            fromWorldToCamera,
+            fromCameraToScreen);
+
+        // Ignore lights outside the camera's view.
+        if (lightScreen.x < -1.f || lightScreen.x > 1.f ||
+            lightScreen.y < -1.f || lightScreen.y > 1.f)
+            continue;
+
+        Vec2 lightPosition = mapToScreenRange(
+            lightScreen,
+            fromCameraToScreen,
+            camera,
+            settings);
+
+        Vec4 lightColor;
+
+        if (i == scene->activeLightIndex)
+        {
+            // Active light: yellow
+            lightColor = (Vec4){1.f, 1.f, 0.f, 1.f};
+        }
+        else
+        {
+            // Inactive lights: cyan
+            lightColor = (Vec4){0.f, 1.f, 1.f, 1.f};
+        }
+
+        CameraDraw(
+            renderer,
+            (int)lightPosition.x,
+            (int)lightPosition.y,
+            lightColor);
+    }
     if (settings->showCameraWidgets)
     {
         for (int i = 0; i < arrlen(scene->cameras); i++)
