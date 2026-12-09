@@ -40,7 +40,11 @@ int main()
     // Our main structures are Scene, RenderSettings and Renderer, initialized here.
     Scene scene = {};
     scene.step = 0.05f;
+    scene.activeModelIndex = -1;
     AddCamera(&scene, DefaultCamera());
+    scene.activeCameraIndex = 0;
+    AddLight(&scene, DefaultLight());
+    scene.activeLightIndex = 0;
     
     RenderSettings renderSettings = {};
     renderSettings.tint = (Vec4){.42f, .20f, .47f, 1.f};
@@ -84,7 +88,7 @@ int main()
                 
                 int pixelCount = renderSettings.width * renderSettings.height;
                 renderer.pixels = MemRealloc(renderer.pixels,      pixelCount * sizeof(*renderer.pixels));
-                
+                renderer.depthBuffer = MemRealloc(renderer.depthBuffer,pixelCount * sizeof(*renderer.depthBuffer));
                 initialized = true;
             }
         }
