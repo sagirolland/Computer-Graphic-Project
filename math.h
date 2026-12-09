@@ -215,6 +215,13 @@ static Vec2 V2Normalize(Vec2 v) {
     return result;
 }
 
+static float V2Cross(Vec2 v1, Vec2 v2) {
+    float result = 0.f;
+    // DONE(student)
+    result = v1.x*v2.y - v1.y*v2.x;
+    return result;
+}
+
 static Vec3 V3Neg(Vec3 v) { return (Vec3){-v.x, -v.y, -v.z}; }
 
 static Vec3 V3Add(Vec3 v1, Vec3 v2) { return (Vec3){v1.x+v2.x, v1.y+v2.y, v1.z+v2.z}; } // DONE(student)

@@ -26,6 +26,7 @@ typedef struct RenderSettings {
 typedef struct Renderer {
     RenderSettings *settings;
     Vec4 *pixels;
+    Vec4 *depthBuffer;
 } Renderer;
 
 void RenderScene(Scene *scene, Renderer *renderer, double time);
@@ -86,6 +87,30 @@ bool TriangleBehindCamera(Vec3 v1_model, Vec3 v2_model, Vec3 v3_model, Mat4 from
     if(CameraBehind(v3_world, fromWorldToCamera, zNear)) return true;
     return false;
 }
+
+float LineLinearInterpolate(Vec2 p1, float t1, Vec2 p2, float t2, Vec2 p)
+{
+    if (t1 == t2)
+        return t1;
+    Vec2 d = V2Sub(p2, p1);
+    float lengthSquared = V2Dot(d, d);
+    if (lengthSquared == 0.0f)
+        return t1;
+
+    float u = V2Dot(V2Sub(p, p1), d) / lengthSquared;
+    return (1.0f - u) * t1 + u * t2;
+}
+
+float TriangleBarycentric(Vec2 p1, float t1, Vec2 p2, float t2, Vec2 p3, float t3, Vec2 p)
+{
+    float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
+    float alpha = V2Cross(V2Sub(p2, p), V2Sub(p3, p)) / area;
+    float beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) / area;
+    float gamma = 1.0f - alpha - beta;
+    return alpha * t1 + beta * t2 + gamma * t3;
+}
+
+
 static void PhongShadingCalculation(Scene *scene, Model *model, int triangleIndex, Vec3 *color){
     // DO(student): Implement Phong shading calculation
     // Use the model's material properties and the scene's lights to compute the color at the triangle's center
@@ -111,7 +136,39 @@ static void PutPixel(Renderer *renderer, int x, int y, Vec4 color) {
     if (x < 0 || y < 0 || x >= settings->width || y >= settings->height) return;
     renderer->pixels[y*settings->width + x] = color;
 }
- 
+
+static void RasterizeTriangle(
+    Renderer *renderer,
+    Vec2 p1, float z1,
+    Vec2 p2, float z2,
+    Vec2 p3, float z3,
+    Vec4 color)
+{
+    // Get and clamp the triangle's pixel bounding box.
+    int minX = MAX(0, (int)floorf(MIN(p1.x, MIN(p2.x, p3.x))));
+    int maxX = MIN(width - 1, (int)ceilf(MAX(p1.x, MAX(p2.x, p3.x))));
+    int minY = MAX(0, (int)floorf(MIN(p1.y, MIN(p2.y, p3.y))));
+    int maxY = MIN(height - 1, (int)ceilf(MAX(p1.y, MAX(p2.y, p3.y))));
+    for (int y = minY; y <= maxY; ++y)
+    {
+        for (int x = minX; x <= maxX; ++x)
+        {
+            Vec2 p = {x + 0.5f, y + 0.5f};
+            float depth;
+
+            if (!TriangleDepthAt(p1, z1, p2, z2, p3, z3, p, &depth))
+                continue;
+
+            int index = y * renderer->settings->width + x;
+            if (depth < renderer->depthBuffer[index])
+            {
+                renderer->depthBuffer[index] = depth;
+                PutPixel(renderer, x, y, color);
+            }
+        }
+    }
+}
+
 static void LineDraw(Renderer *renderer, int x0, int y0, int x1, int y1, Vec4 color) {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1;   
     int dy = y1 > y0 ? y0 - y1 : y1 - y0;   

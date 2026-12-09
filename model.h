@@ -220,7 +220,6 @@ static ObjTriangle ParseNextTriangle(const char *str, int *start, int len) {
     return triangle;
 }
 
-
 // Helper functions end
 
 Model LoadModelFromObjFile(const char *filename) {
