@@ -155,6 +155,8 @@ static bool TriangleContainsPoint(Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p)
     float gamma = 1.f - alpha - beta;
     return alpha >= -EPSILON &&beta >= -EPSILON &&gamma >= -EPSILON;
 }
+
+
 static void PhongShadingCalculation(Scene *scene, Model *model, int triangleIndex, Vec3 *color)
 {
     // DO(student): Implement Phong shading calculation
@@ -185,6 +187,62 @@ static void PutPixel(Renderer *renderer, int x, int y, Vec4 color)
         return;
     renderer->pixels[y * settings->width + x] = color;
 }
+
+static void LineDrawDepth(
+    Renderer *renderer,
+    Vec2 p1, float z1,
+    Vec2 p2, float z2,
+    Vec4 color)
+{
+    int x0 = (int)roundf(p1.x);
+    int y0 = (int)roundf(p1.y);
+    int x1 = (int)roundf(p2.x);
+    int y1 = (int)roundf(p2.y);
+
+    int dx = abs(x1 - x0);
+    int dy = abs(y1 - y0);
+
+    int sx = x0 < x1 ? 1 : -1;
+    int sy = y0 < y1 ? 1 : -1;
+
+    int err = dx - dy;
+
+    int width = renderer->settings->width;
+    int height = renderer->settings->height;
+
+    for (;;)
+    {
+        if (x0 >= 0 && x0 < width && y0 >= 0 && y0 < height)
+        {
+            Vec2 p = {(float)x0, (float)y0};
+
+            float depth = LineLinearInterpolate(p1, z1, p2, z2, p);
+
+            int index = y0 * width + x0;
+
+            if (depth <= renderer->depthBuffer[index] + EPSILON)
+                PutPixel(renderer, x0, y0, color);
+        }
+
+        if (x0 == x1 && y0 == y1)
+            break;
+
+        int e2 = 2 * err;
+
+        if (e2 > -dy)
+        {
+            err -= dy;
+            x0 += sx;
+        }
+
+        if (e2 < dx)
+        {
+            err += dx;
+            y0 += sy;
+        }
+    }
+}
+
 static void RasterizeTriangle(Renderer *renderer,Vec2 p1, float z1,Vec2 p2, float z2,Vec2 p3, float z3,Vec4 color)
 {
     int width = renderer->settings->width;
@@ -315,7 +373,16 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
     Mat4 fromCameraToScreen = {};
     Mat4 fromWorldToCamera = camera->viewMatrix;
     Vec4 white = {1.f, 1.f, 1.f, 1.f};
+    Vec4 modelColors[] = {
+        {1.f, 0.f, 0.f, 1.f}, // Red
+        {0.f, 1.f, 0.f, 1.f}, // Green
+        {0.f, 0.f, 1.f, 1.f}, // Blue
+        {1.f, 1.f, 0.f, 1.f}, // Yellow
+        {1.f, 0.f, 1.f, 1.f}, // Magenta
+        {0.f, 1.f, 1.f, 1.f}  // Cyan
+    };
 
+    int colorCount = sizeof(modelColors) / sizeof(modelColors[0]);
     if (camera->projectionType == ORTHOGRAPHIC)
     {
         fromCameraToScreen = getM4Orthographic(camera);
@@ -334,7 +401,7 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
         if (model.hidden)
             continue;
         ObjTriangle *triangles = model.triangles;
-
+        Vec4 modelColor = modelColors[modelIndex % colorCount];
         Mat4 T = M4Diag(1, 1, 1, 1);
         T.s03 = model.position.x;
         T.s13 = model.position.y;
@@ -391,11 +458,13 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
                 v1, v1_screen.z,
                 v2, v2_screen.z,
                 v3, v3_screen.z,
-                white);
+                modelColor);
             // Actually drawing the 3 edges
-            LineDraw(renderer, (int)v1.x, (int)v1.y, (int)v2.x, (int)v2.y, white);
-            LineDraw(renderer, (int)v1.x, (int)v1.y, (int)v3.x, (int)v3.y, white);
-            LineDraw(renderer, (int)v3.x, (int)v3.y, (int)v2.x, (int)v2.y, white);
+            Vec4 black = {0.f, 0.f, 0.f, 1.f};
+
+            LineDrawDepth(renderer, v1, v1_screen.z, v2, v2_screen.z, black);
+            LineDrawDepth(renderer, v1, v1_screen.z, v3, v3_screen.z, black);
+            LineDrawDepth(renderer, v3, v3_screen.z, v2, v2_screen.z, black);
             if (model.showFaceNormals)
             {
                 // One normal per triangle, computed from its edges, drawn from the triangle's center (red)
