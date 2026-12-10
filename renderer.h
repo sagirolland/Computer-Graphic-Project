@@ -163,11 +163,7 @@ static void PhongShadingCalculation(Scene *scene, Model *model, int triangleInde
     // Use the model's material properties and the scene's lights to compute the color at the triangle's center
     // Store the result in the provided color pointer
     // Note: You may need to calculate the triangle's center and normal for this calculation
-    float ambientFactor = model->materials[triangleIndex].ambientFactor; // Example usage of material property
-    float intensity = model->materials[triangleIndex].shininess;         // Example usage of material property
-    model->materials[triangleIndex].ambient = V3MulS(model->materials[triangleIndex].ambient, ambientFactor);
-    float diffuse = model->materials[triangleIndex].diffuseFactor; // Example usage of material property
-}
+   }
 bool PhongShadingEnabled(Scene *scene)
 {
     for (int i = 0; i < arrlen(scene->models); i++)
@@ -524,18 +520,18 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
 
     for (int i = 0; i < lightCount; ++i)
     {
-        Light *light = &scene->lights[i];
+        LightSource *light = &scene->lights[i];
 
         if (light->hidden)
             continue;
 
-        if (CameraBehind(light->Position,
+        if (CameraBehind(light->position,
                          fromWorldToCamera,
                          camera->zBounds.y))
             continue;
 
         Vec3 lightScreen = worldToScreen(
-            light->Position,
+            light->position,
             fromWorldToCamera,
             fromCameraToScreen);
 

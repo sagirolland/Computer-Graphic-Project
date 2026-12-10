@@ -6,21 +6,22 @@
 typedef struct ObjTriangle {
     Vec3i corners[3]; // each is {v, vt, vn}
 } ObjTriangle;
+typedef enum
+{
+    SHADING_FLAT = 0,
+    SHADING_GOURAUD,
+    SHADING_PHONG
+} ShadingMode;
 
 typedef struct Material {
     Vec3 ambient;
     Vec3 diffuse;
     Vec3 specular;
+    Vec3 emission;
     float shininess;
     float ambientFactor;
     float diffuseFactor;
     float specularFactor;
-    float ambient_relect;
-    float diffuse_relect;
-    float i_n;
-    float specular_relect;
-    float r_v;
-    
 } Material;
 
 typedef struct Model {
@@ -31,7 +32,8 @@ typedef struct Model {
     // DONE(student): Add more vertex attributes
     Vec2 *texturecoords;
     ObjTriangle* triangles;
-    Material *materials;
+    Material material;
+    ShadingMode shadingMode;
     // Model transformation data
     Vec3 position;
     bool hidden;
@@ -51,8 +53,8 @@ typedef struct Model {
     unsigned int gpuNormalBufferId;
     unsigned int gpuVertexArrayId;
 } Model;
-
-Model LoadModelFromFile(const char *filename);
+Material DefaultMaterial(void);
+Model LoadModelFromObjFile(const char *filename);
 void FreeModel(Model *model);
 
 #endif // MODEL_HEADER
@@ -69,7 +71,18 @@ void FreeModel(Model *model);
 // Provided helper functions
 //
 
-
+Material DefaultMaterial(void)
+{
+    return (Material){
+        .ambient = {1.f, 1.f, 1.f},
+        .diffuse = {1.f, 1.f, 1.f},
+        .specular = {1.f, 1.f, 1.f},
+        .emission = {0.f, 0.f, 0.f},
+        .shininess = 32.f,
+        .ambientFactor = 0.1f,
+        .diffuseFactor = 1.f,
+        .specularFactor = 0.5f};
+}
 
 static int ParseNextInt(const char *str, int *start, int len) {
     int sign = 1;
@@ -224,7 +237,8 @@ static ObjTriangle ParseNextTriangle(const char *str, int *start, int len) {
 
 Model LoadModelFromObjFile(const char *filename) {
     Model model = {};
-    
+    model.material = DefaultMaterial();
+    model.shadingMode = SHADING_PHONG;
     int dataSize = -1;
     const char *data = (char *)LoadFileData(filename, &dataSize);
     

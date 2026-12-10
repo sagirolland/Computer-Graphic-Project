@@ -8,24 +8,29 @@ typedef enum {
     ORTHOGRAPHIC = 0,
     PERSPECTIVE = 1,
 } ProjectionType;
+typedef enum
+{
+    LIGHT_AMBIENT = 0,
+    LIGHT_POINT,
+    LIGHT_PARALLEL
+} LightType;
 
-typedef struct Light{
-    Vec3 Position;
+typedef struct LightSource
+{
+    LightType type;
+
     Vec3 color;
     float intensity;
-    bool hidden;
-    Vec3 Target;
-    Vec2 xBounds; // left, right
-    Vec2 yBounds; // bottom, top
-    Vec2 zBounds; // zFar, zNear
-    Vec3 up;
-    // Vec3 euclideanBasis[3];
-    // Vec4 homogeneousBasis[4];
-    Mat4 viewMatrix;
-    ProjectionType projectionType;
 
-    float fov;
-} Light;
+    // Relevant for Point Light
+    Vec3 position;
+
+    // Relevant for Parallel Light
+    Vec3 direction;
+
+    bool enabled;
+    bool hidden;
+} LightSource;
 
 typedef struct Camera {
     Vec3 Position;
@@ -46,7 +51,7 @@ typedef struct Camera {
 typedef struct Scene {
     Model *models;
     Camera *cameras;
-    Light *lights;
+    LightSource *lights;
 	
 	int activeModelIndex;
 	int activeCameraIndex;
@@ -60,10 +65,10 @@ void AddModel(Scene *scene, Model model);
 void RemoveModel(Scene *scene, int modelIndex);
 void AddCamera(Scene *scene, Camera camera);
 void RemoveCamera(Scene *scene, int cameraIndex);
-void AddLight(Scene *scene, Light light);
+void AddLight(Scene *scene, LightSource light);
 void RemoveLight(Scene *scene, int lightIndex);
 Camera DefaultCamera(void);
-Light DefaultLight(void);
+LightSource DefaultLight(void);
 
 #endif // SCENE_HEADER
 
@@ -104,7 +109,7 @@ Camera DefaultCamera(void) {
     };
 }
 
-void AddLight(Scene *scene, Light light)
+void AddLight(Scene *scene, LightSource light)
 {
     arrput(scene->lights, light);
 }
@@ -115,13 +120,16 @@ void RemoveLight(Scene *scene, int lightIndex)
 }
 
 // scene.h (implementation section)
-Light DefaultLight(void)
+LightSource DefaultLight(void)
 {
-    return (Light){
-        .Position = {0, 0, 0},
-        .color = {1, 1, 1},
-        .intensity = 10.0f
-    };
+    return (LightSource){
+        .type = LIGHT_POINT,
+        .color = {1.f, 1.f, 1.f},
+        .intensity = 1.f,
+        .position = {0.f, 2.f, 2.f},
+        .direction = {0.f, 0.f, -1.f},
+        .enabled = true,
+        .hidden = false};
 }
 
 #endif // SCENE_IMPLEMENTED
