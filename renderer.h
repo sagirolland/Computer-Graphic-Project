@@ -32,6 +32,12 @@ typedef struct Renderer
     Vec4 *pixels;
     float *depthBuffer;
 } Renderer;
+typedef struct RasterVertex
+{
+    Vec2 screenPosition;
+    float depth;
+    float invW;
+} RasterVertex;
 
 void RenderScene(Scene *scene, Renderer *renderer, double time);
 
@@ -86,6 +92,36 @@ Mat4 getM4Perspective(Camera *camera)
     return M4Perspective(camera->fov, 1.f, zNear, zFar); // aspect = 1: fixed pixel scale handles the window shape
 }
 
+static Vec4 modelToClip(Vec3 v_model, Mat4 fromModelToWorld, Mat4 fromWorldToCamera, Mat4 fromCameraToScreen)
+{
+    Vec4 v = {v_model.x, v_model.y, v_model.z, 1.f};
+
+    v = M4MulV4(fromModelToWorld, v);
+    v = M4MulV4(fromWorldToCamera, v);
+    v = M4MulV4(fromCameraToScreen, v);
+
+    return v;
+}
+
+static bool ModelToRasterVertex(Vec3 vertex, Mat4 fromModelToWorld, Mat4 fromWorldToCamera, Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings, RasterVertex *out)
+{
+    Vec4 clip = modelToClip(vertex, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
+
+    // מניעת חלוקה באפס או במספר קרוב לאפס
+    if (!isfinite(clip.w) || ABS(clip.w) < EPSILON)
+        return false;
+
+    out->invW = 1.0f / clip.w;
+
+    Vec3 ndc = {clip.x * out->invW, clip.y * out->invW, clip.z * out->invW};
+
+    out->screenPosition = mapToScreenRange(ndc, fromCameraToScreen, camera, settings);
+
+    out->depth = ndc.z;
+
+    return true;
+}
+
 bool CameraBehind(Vec3 v_world, Mat4 fromWorldToCamera, float zNear)
 {
     Vec3 v_camera = M4MulV3(fromWorldToCamera, v_world);
@@ -122,24 +158,24 @@ float LineLinearInterpolate(Vec2 p1, float t1, Vec2 p2, float t2, Vec2 p)
 
 float TriangleBarycentric(Vec2 p1, float t1, Vec2 p2, float t2, Vec2 p3, float t3, Vec2 p)
 {
-    float area = V2Cross(V2Sub(p2, p1),V2Sub(p3, p1));
+    float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
     if (fabsf(area) < EPSILON)
         return t1;
     float alpha = V2Cross(V2Sub(p2, p), V2Sub(p3, p)) / area;
-    float beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) /area;
+    float beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) / area;
     float gamma = 1.0f - alpha - beta;
     return alpha * t1 + beta * t2 + gamma * t3;
 }
 static bool TriangleDepthAt(Vec2 p1, float z1, Vec2 p2, float z2, Vec2 p3, float z3, Vec2 p, float *depth)
 {
-    float area = V2Cross(V2Sub(p2, p1),V2Sub(p3, p1));
+    float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
     if (fabsf(area) < 1e-6f)
         return false;
-    float alpha = V2Cross(V2Sub(p2, p),V2Sub(p3, p)) /area;
-    float beta = V2Cross(V2Sub(p3, p),V2Sub(p1, p)) /area;
+    float alpha = V2Cross(V2Sub(p2, p), V2Sub(p3, p)) / area;
+    float beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) / area;
     float gamma = 1.0f - alpha - beta;
     const float epsilon = 1e-6f;
-    if (alpha < -epsilon ||beta < -epsilon ||gamma < -epsilon)
+    if (alpha < -epsilon || beta < -epsilon || gamma < -epsilon)
         return false;
     *depth = alpha * z1 + beta * z2 + gamma * z3;
     return true;
@@ -147,15 +183,33 @@ static bool TriangleDepthAt(Vec2 p1, float z1, Vec2 p2, float z2, Vec2 p3, float
 
 static bool TriangleContainsPoint(Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p)
 {
-    float area = V2Cross(V2Sub(p2, p1),V2Sub(p3, p1));
+    float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
     if (fabsf(area) < EPSILON)
         return false;
-    float alpha = V2Cross(V2Sub(p2, p),V2Sub(p3, p)) /area;
-    float beta = V2Cross(V2Sub(p3, p),V2Sub(p1, p)) /area;
+    float alpha = V2Cross(V2Sub(p2, p), V2Sub(p3, p)) / area;
+    float beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) / area;
     float gamma = 1.f - alpha - beta;
-    return alpha >= -EPSILON &&beta >= -EPSILON &&gamma >= -EPSILON;
+    return alpha >= -EPSILON && beta >= -EPSILON && gamma >= -EPSILON;
 }
 
+static bool TriangleBarycentricWeights(Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p, float *alpha, float *beta, float *gamma)
+{
+    float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
+
+    if (fabsf(area) < EPSILON)
+        return false;
+
+    *alpha = V2Cross(V2Sub(p2, p), V2Sub(p3, p)) / area;
+    *beta = V2Cross(V2Sub(p3, p), V2Sub(p1, p)) / area;
+    *gamma = 1.f - *alpha - *beta;
+
+    if (*alpha < -EPSILON ||
+        *beta < -EPSILON ||
+        *gamma < -EPSILON)
+        return false;
+
+    return true;
+}
 
 static void PhongShadingCalculation(Scene *scene, Model *model, int triangleIndex, Vec3 *color)
 {
@@ -163,7 +217,7 @@ static void PhongShadingCalculation(Scene *scene, Model *model, int triangleInde
     // Use the model's material properties and the scene's lights to compute the color at the triangle's center
     // Store the result in the provided color pointer
     // Note: You may need to calculate the triangle's center and normal for this calculation
-   }
+}
 bool PhongShadingEnabled(Scene *scene)
 {
     for (int i = 0; i < arrlen(scene->models); i++)
@@ -184,11 +238,7 @@ static void PutPixel(Renderer *renderer, int x, int y, Vec4 color)
     renderer->pixels[y * settings->width + x] = color;
 }
 
-static void LineDrawDepth(
-    Renderer *renderer,
-    Vec2 p1, float z1,
-    Vec2 p2, float z2,
-    Vec4 color)
+static void LineDrawDepth(Renderer *renderer, Vec2 p1, float z1, Vec2 p2, float z2, Vec4 color)
 {
     int x0 = (int)roundf(p1.x);
     int y0 = (int)roundf(p1.y);
@@ -239,36 +289,120 @@ static void LineDrawDepth(
     }
 }
 
-static void RasterizeTriangle(Renderer *renderer,Vec2 p1, float z1,Vec2 p2, float z2,Vec2 p3, float z3,Vec4 color)
+static void RasterizeTriangle(
+    Renderer *renderer,
+    Scene *scene,
+    RasterVertex v1,
+    RasterVertex v2,
+    RasterVertex v3,
+    Vec3 normalsWorld[3],
+    Vec3 positionsWorld[3],
+    Vec4 color)
 {
     int width = renderer->settings->width;
     int height = renderer->settings->height;
+    int minX = MAX(0, (int)floorf(MIN(v1.screenPosition.x, MIN(v2.screenPosition.x, v3.screenPosition.x))));
+    int maxX = MIN(width - 1, (int)ceilf(MAX(v1.screenPosition.x, MAX(v2.screenPosition.x, v3.screenPosition.x))));
 
-    int minX = MAX(0, (int)floorf(MIN(p1.x, MIN(p2.x, p3.x))));
-    int maxX = MIN(width - 1, (int)ceilf(MAX(p1.x, MAX(p2.x, p3.x))));
-
-    int minY = MAX(0, (int)floorf(MIN(p1.y, MIN(p2.y, p3.y))));
-    int maxY = MIN(height - 1, (int)ceilf(MAX(p1.y, MAX(p2.y, p3.y))));
+    int minY = MAX(0, (int)floorf(MIN(v1.screenPosition.y, MIN(v2.screenPosition.y, v3.screenPosition.y))));
+    int maxY = MIN(height - 1, (int)ceilf(MAX(v1.screenPosition.y, MAX(v2.screenPosition.y, v3.screenPosition.y))));
 
     for (int y = minY; y <= maxY; ++y)
     {
         for (int x = minX; x <= maxX; ++x)
         {
             Vec2 p = {x + 0.5f, y + 0.5f};
+            float alpha, beta, gamma;
 
-            if (!TriangleContainsPoint(p1, p2, p3, p))
+            if (!TriangleBarycentricWeights(
+                    v1.screenPosition,
+                    v2.screenPosition,
+                    v3.screenPosition,
+                    p,
+                    &alpha, &beta, &gamma))
+                continue;
+            float denominator =
+                alpha * v1.invW +
+                beta * v2.invW +
+                gamma * v3.invW;
+
+            if (fabsf(denominator) < EPSILON)
                 continue;
 
-            float depth = TriangleBarycentric(p1, z1,p2, z2,p3, z3,p);
             int index = y * width + x;
+            float depth = TriangleBarycentric(
+                v1.screenPosition, v1.depth,
+                v2.screenPosition, v2.depth,
+                v3.screenPosition, v3.depth,
+                p);
             if (depth < renderer->depthBuffer[index])
             {
+                Vec3 normal =
+                    V3Add(
+                        V3Add(
+                            V3MulS(normalsWorld[0], alpha * v1.invW),
+                            V3MulS(normalsWorld[1], beta * v2.invW)),
+                        V3MulS(normalsWorld[2], gamma * v3.invW));
+
+                normal = V3MulS(normal, 1.0f / denominator);
+                normal = V3Normalize(normal);
+
+                Vec3 position =
+                    V3Add(
+                        V3Add(
+                            V3MulS(positionsWorld[0], alpha * v1.invW),
+                            V3MulS(positionsWorld[1], beta * v2.invW)),
+                        V3MulS(positionsWorld[2], gamma * v3.invW));
+                position = V3MulS(position, 1.0f / denominator);
+                for (int i = 0; i < arrlen(scene->lights); ++i)
+                {
+                    LightSource *light = &scene->lights[i];
+
+                    if (!light->enabled)
+                        continue;
+
+                    switch (light->type)
+                    {
+                    case LIGHT_POINT:
+                    {
+                        // Implement point light shading here
+                        Vec3 lightVector = V3Sub(light->position, position);
+                        if (V3Dot(lightVector, lightVector) < EPSILON * EPSILON)
+                        {
+                            continue;
+                        }
+                        Vec3 lightDir_Point = V3Normalize(lightVector); // Example for first vertex
+                        if (V3Dot(normal, lightDir_Point) <= 0.0f)
+                            continue;
+                        break;
+                    }
+
+                    case LIGHT_PARALLEL:
+                    {
+                        // Implement parallel light shading here
+                        Vec3 lightDir_Parallel = V3Normalize(V3MulS(light->direction, -1.0f));
+                        if (V3Dot(normal, lightDir_Parallel) <= 0.0f)
+                            continue;
+                        break;
+                    }
+                    case LIGHT_AMBIENT:
+                    {
+                        // Implement ambient light shading here
+                        continue;
+                    }
+                    default:
+                    {
+                        break;
+                    }
+                    }
+                }
                 renderer->depthBuffer[index] = depth;
                 PutPixel(renderer, x, y, color);
             }
         }
     }
 }
+
 static void LineDraw(Renderer *renderer, int x0, int y0, int x1, int y1, Vec4 color)
 {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1;
@@ -405,6 +539,7 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
         // Scale first (model space), then rotate, then translate
         Mat4 fromModelToWorld = M4MulM4(T, M4MulM4(model.Rz, M4MulM4(model.Ry, M4MulM4(model.Rx, M4ScaleV3(model.scale)))));
         Mat3 normalMatrix = NormalMatrix(fromModelToWorld);
+
         const float normalLength = 0.2f; // world units
         Vec4 red = {1.f, 0.f, 0.f, 1.f};
         Vec4 green = {0.f, 1.f, 0.f, 1.f};
@@ -418,6 +553,8 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
 
         for (int i = 0; i < arrlen(triangles); i += 1)
         {
+            Vec3 normalsWorld[3] = {0};
+
             Vec3 v1_model = model.vertices[triangles[i].corners[0].values[0] - 1];
             Vec3 v2_model = model.vertices[triangles[i].corners[1].values[0] - 1];
             Vec3 v3_model = model.vertices[triangles[i].corners[2].values[0] - 1];
@@ -440,27 +577,40 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
 
             if (TriangleBehindCamera(v1_model, v2_model, v3_model, fromModelToWorld, fromWorldToCamera, camera->zBounds.y))
                 continue;
-            // Project from model->screen
-            Vec3 v1_screen = modelToScreen(v1_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
-            Vec3 v2_screen = modelToScreen(v2_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
-            Vec3 v3_screen = modelToScreen(v3_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
 
-            // Mapping the values to the range of pixel positions in the image
-            Vec2 v1 = mapToScreenRange(v1_screen, fromCameraToScreen, camera, settings);
-            Vec2 v2 = mapToScreenRange(v2_screen, fromCameraToScreen, camera, settings);
-            Vec2 v3 = mapToScreenRange(v3_screen, fromCameraToScreen, camera, settings);
-            RasterizeTriangle(
-                renderer,
-                v1, v1_screen.z,
-                v2, v2_screen.z,
-                v3, v3_screen.z,
-                modelColor);
-            // Actually drawing the 3 edges
+            for (int c = 0; c < 3; ++c)
+            {
+                int nIdx = triangles[i].corners[c].values[2]; // 1-based, 0 = no normal
+                if (nIdx <= 0 || nIdx > arrlen(model.normals))
+                    continue;
+                normalsWorld[c] = V3Normalize(M3MulV3(normalMatrix, model.normals[nIdx - 1]));
+            }
+
+            RasterVertex rv1, rv2, rv3;
+
+            if (!ModelToRasterVertex(v1_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen, camera, settings, &rv1) ||
+                !ModelToRasterVertex(v2_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen, camera, settings, &rv2) ||
+                !ModelToRasterVertex(v3_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen, camera, settings, &rv3))
+            {
+                continue;
+            }
+
+            Vec2 v1 = rv1.screenPosition;
+            Vec2 v2 = rv2.screenPosition;
+            Vec2 v3 = rv3.screenPosition;
             Vec4 black = {0.f, 0.f, 0.f, 1.f};
 
-            LineDrawDepth(renderer, v1, v1_screen.z, v2, v2_screen.z, black);
-            LineDrawDepth(renderer, v1, v1_screen.z, v3, v3_screen.z, black);
-            LineDrawDepth(renderer, v3, v3_screen.z, v2, v2_screen.z, black);
+            Vec3 positionsWorld[3] = {
+                M4MulV3(fromModelToWorld, v1_model),
+                M4MulV3(fromModelToWorld, v2_model),
+                M4MulV3(fromModelToWorld, v3_model)};
+
+            RasterizeTriangle(renderer, scene, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
+
+            LineDrawDepth(renderer, v1, rv1.depth, v2, rv2.depth, black);
+            LineDrawDepth(renderer, v1, rv1.depth, v3, rv3.depth, black);
+            LineDrawDepth(renderer, v3, rv3.depth, v2, rv2.depth, black);
+
             if (model.showFaceNormals)
             {
                 // One normal per triangle, computed from its edges, drawn from the triangle's center (red)
@@ -487,7 +637,7 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
                 }
             }
         }
-        
+
         if (model.showBoundingBox)
         {
             // Here we draw the bounding box: 12 lines connecting the 8 corners to form the box
