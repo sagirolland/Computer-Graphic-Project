@@ -43,7 +43,6 @@ int main()
     scene.activeModelIndex = -1;
     AddCamera(&scene, DefaultCamera());
     scene.activeCameraIndex = 0;
-    AddLight(&scene, DefaultLight());
     scene.activeLightIndex = 0;
     
     RenderSettings renderSettings = {};
