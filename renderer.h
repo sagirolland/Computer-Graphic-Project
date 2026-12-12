@@ -688,9 +688,9 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
 
             RasterizeTriangle(renderer, scene, model.material, model.shadingMode, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
 
-            LineDrawDepth(renderer, v1, rv1.depth, v2, rv2.depth, black);
-            LineDrawDepth(renderer, v1, rv1.depth, v3, rv3.depth, black);
-            LineDrawDepth(renderer, v3, rv3.depth, v2, rv2.depth, black);
+            // LineDrawDepth(renderer, v1, rv1.depth, v2, rv2.depth, black);
+            // LineDrawDepth(renderer, v1, rv1.depth, v3, rv3.depth, black);
+            // LineDrawDepth(renderer, v3, rv3.depth, v2, rv2.depth, black);
 
             if (model.showFaceNormals)
             {
