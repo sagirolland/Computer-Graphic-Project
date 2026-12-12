@@ -173,6 +173,30 @@ static inline Color ColorFromV4(Vec4 v) {
     return (Color){(int)(v.r*255.f), (int)(v.g*255.f), (int)(v.b*255.f), (int)(v.a*255.f)};
 }
 
+// A color swatch button for a Vec3 color (light color, material colors). Clicking opens the shared color
+// picker next to the button. Expects 'tooltip', 'colorPickerValue', 'colorPickerX/Y', 'colorProxy' and
+// 'colorProxyTarget' from CreateInterface. 'rect' must be a plain variable (it is evaluated more than once).
+#define COLOR_BUTTON(target, rect, tip) \
+do { \
+Vec3 *cbTarget = (target); \
+if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), (rect))) { \
+tooltip = (tip); \
+} \
+if (GuiButton((rect), GuiIconText(ICON_COLOR_BUCKET, NULL))) { \
+colorProxy = (Vec4){0}; \
+colorProxy.rgb = *cbTarget; \
+colorProxy.a = 1.f; \
+colorProxyTarget = cbTarget; \
+colorPickerValue = &colorProxy; \
+colorPickerX = (rect).x + (rect).width + 8; \
+colorPickerY = (rect).y + 8; \
+} \
+Vec4 cbPreview = {0}; \
+cbPreview.rgb = *cbTarget; \
+cbPreview.a = 1.f; \
+GuiDrawRectangle((rect), 3, ColorFromV4(cbPreview), BLANK); \
+} while (0)
+
 static void RotateModelAxis(Mat4 *rotation, Vec3 axis, float angle) {
     if (M4Eq(*rotation, (Mat4){0})) {
         *rotation = M4Identity();
@@ -385,6 +409,13 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
     
     static Vec4 *colorPickerValue = NULL;
     static int colorPickerX = 0, colorPickerY = 0;
+
+    // The shared color picker edits a Vec4*, but lights and materials use Vec3 colors. While the picker is open
+    // it edits colorProxy, and the result is copied into *colorProxyTarget at the end of the function.
+    // Keeping a raw pointer is safe here: while the picker is open the whole GUI is locked (see the GuiLock()
+    // at the top), so nothing can add/remove a model or a light and move the memory the pointer refers to.
+    static Vec4 colorProxy = {0};
+    static Vec3 *colorProxyTarget = NULL;
     
     static int activeBoxId = -1;
 
@@ -773,6 +804,67 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                 if (GuiButton(rect, "Z-")) RotateModelAxis(&activeModel->Rz, (Vec3){0.f, 0.f, 1.f}, -angle);
             }
             uiTop += rowHeight;
+
+            { // Material (Phong reflection parameters) of the active model
+                Material *mat = &activeModel->material;
+                Color labelColor = GetColor(GuiGetStyle(DEFAULT, TEXT));
+                float labelWidth = 56;
+                float groupGap = 14;
+                uiTop += 4; // a little air between the transform rows and the material rows
+
+                { // Row 1: ambient color + factor, diffuse color + factor
+                    left = uiLeft + margin;
+                    Rectangle labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("ambient:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    Rectangle ambientColorRect = (Rectangle) { left, uiTop, 16, 16 };
+                    left += ambientColorRect.width + 2;
+                    COLOR_BUTTON(&mat->ambient, ambientColorRect, "Ambient color");
+                    BOX_FLOAT_CLAMP01(&mat->ambientFactor, &left, uiTop, "Ambient factor, 0 to 1");
+
+                    left += groupGap;
+                    labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("diffuse:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    Rectangle diffuseColorRect = (Rectangle) { left, uiTop, 16, 16 };
+                    left += diffuseColorRect.width + 2;
+                    COLOR_BUTTON(&mat->diffuse, diffuseColorRect, "Diffuse color (the main color of the model)");
+                    BOX_FLOAT_CLAMP01(&mat->diffuseFactor, &left, uiTop, "Diffuse factor, 0 to 1");
+                }
+                uiTop += rowHeight + 2;
+                { // Row 2: specular color + factor, shininess slider
+                    left = uiLeft + margin;
+                    Rectangle labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("specular:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    Rectangle specularColorRect = (Rectangle) { left, uiTop, 16, 16 };
+                    left += specularColorRect.width + 2;
+                    COLOR_BUTTON(&mat->specular, specularColorRect, "Specular color");
+                    BOX_FLOAT_CLAMP01(&mat->specularFactor, &left, uiTop, "Specular factor, 0 to 1");
+
+                    left += groupGap;
+                    labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("shininess:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    // A slider and not a value box: dragging a value box moves 0.01 per pixel, far too slow for 1..128
+                    Rectangle shininessRect = (Rectangle) { left, uiTop, 70, 16 };
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), shininessRect)) {
+                        tooltip = "Shininess (specular exponent), 1 to 128";
+                    }
+                    GuiSlider(shininessRect, NULL, TextFormat("%.0f", mat->shininess), &mat->shininess, 1.f, 128.f);
+                }
+                uiTop += rowHeight + 2;
+                { // Row 3: emission color
+                    left = uiLeft + margin;
+                    Rectangle labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("emission:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    Rectangle emissionColorRect = (Rectangle) { left, uiTop, 16, 16 };
+                    left += emissionColorRect.width + 2;
+                    COLOR_BUTTON(&mat->emission, emissionColorRect, "Emission color (light the model gives off by itself)");
+                }
+                uiTop += rowHeight;
+            }
             
             if (activeModel == &dummyModel) {
                 Rectangle rect = (Rectangle) {uiLeft - margin, controlTop - margin/2, uiWidth, uiTop - controlTop + margin};
@@ -884,6 +976,27 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                     }
 
                     GuiToggle(rect, GuiIconText(ICON_ARROW_UP_FILL, NULL), &model->showVertexNormals);
+                }
+                { // Shading mode: click to cycle Flat -> Gouraud -> Phong
+                    // Index order must match the ShadingMode enum in model.h
+                    static const char *shadingLabels[] = { "Flat", "Gour", "Phong" };
+                    static const char *shadingTips[]   = { "Shading: Flat (click for Gouraud)",
+                                                           "Shading: Gouraud (click for Phong)",
+                                                           "Shading: Phong (click for Flat)" };
+                    int shadingCount = (int)(sizeof(shadingLabels) / sizeof(shadingLabels[0]));
+
+                    Rectangle rect = (Rectangle) { right - 4*margin, scrollTop, 4*margin, 2*margin };
+                    right -= rect.width + 2;
+
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect)) {
+                        // Static strings on purpose: TextFormat() reuses a small ring of buffers, and the tooltip
+                        // is only drawn at the end of the frame, after other rows may have called TextFormat().
+                        tooltip = shadingTips[model->shadingMode];
+                    }
+
+                    if (GuiButton(rect, shadingLabels[model->shadingMode])) {
+                        model->shadingMode = (ShadingMode)((model->shadingMode + 1) % shadingCount);
+                    }
                 }
                 
                 {
@@ -1369,6 +1482,197 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
     }
 
 
+    // Light section header (drawn after the camera section so they don't overlap)
+    static bool showLightControls = true;
+    {
+        uiTop += margin; // spacing after the camera section
+        Rectangle rect = (Rectangle){uiLeft - margin / 2, uiTop + margin / 2, margin, margin};
+        GuiCheckBox(rect, NULL, &showLightControls);
+
+        GuiLine((Rectangle){uiLeft + margin, uiTop + margin, uiWidth - margin * 2, 0}, "Light Controls");
+        uiTop += 2 * margin;
+    }
+
+    if (showLightControls)
+    {
+        // Index order must match the LightType enum in scene.h
+        static const char *lightTypeLabels[] = { "Amb", "Pt", "Dir" };
+        static const char *lightTypeTips[]   = { "Ambient light (click for Point)",
+                                                 "Point light (click for Parallel)",
+                                                 "Parallel light (click for Ambient)" };
+        int lightTypeCount = (int)(sizeof(lightTypeLabels) / sizeof(lightTypeLabels[0]));
+        int lightCount = arrlen(scene->lights);
+
+        { // Add light
+            Rectangle rect = (Rectangle){uiLeft + margin, uiTop, 8 * margin, 2 * margin};
+            if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect)) {
+                tooltip = "Add a new point light";
+            }
+            if (GuiButton(rect, "Add Light")) {
+                AddLight(scene, DefaultLight());
+                lightCount = arrlen(scene->lights);
+                scene->activeLightIndex = lightCount - 1; // select the new light so it can be edited right away
+            }
+            uiTop += 2 * margin + 2;
+        }
+
+        { // Light list
+            int rowHeight = 2 * margin;
+            int itemCount = 3;
+
+            static Rectangle lightPanelView = {0};
+            Rectangle scrollRect = (Rectangle){uiLeft - 1, uiTop - 1, uiWidth - 2 * margin + 2, itemCount * (rowHeight + 2)};
+            Rectangle contentRect = scrollRect;
+            contentRect.x += 1;
+            contentRect.y += 1;
+            int scrollBarWidth = GuiGetStyle(LISTVIEW, SCROLLBAR_WIDTH) + 2 * GuiGetStyle(DEFAULT, BORDER_WIDTH);
+            contentRect.width -= scrollBarWidth + 2;
+            contentRect.height = lightCount * (rowHeight + 2);
+            static Vector2 lightPanelScroll = {0, 0};
+            GuiScrollPanel(scrollRect, NULL, contentRect, &lightPanelScroll, &lightPanelView);
+            int scrollTop = contentRect.y + lightPanelScroll.y;
+
+            if (contentRect.height < scrollRect.height)
+            {
+                GuiDrawRectangle((Rectangle){scrollRect.x + scrollRect.width - scrollBarWidth, scrollRect.y + 1, scrollBarWidth - 1, scrollRect.height - 2}, 0, WHITE, GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_NORMAL)));
+            }
+
+            uiTop += scrollRect.height + 2;
+            bool lock = !CheckCollisionPointRec(GetMousePosition(), scrollRect) && !GuiIsLocked();
+            if (lock)
+                GuiLock();
+
+            BeginScissorMode(lightPanelView.x, lightPanelView.y, lightPanelView.width, lightPanelView.height);
+
+            for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex)
+            {
+                LightSource *light = &scene->lights[lightIndex];
+
+                int left = contentRect.x;
+                int right = contentRect.x + contentRect.width;
+
+                { // On / Off
+                    Rectangle rect = (Rectangle){left, scrollTop, 3 * margin, 2 * margin};
+                    left += rect.width + 2;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect)) {
+                        tooltip = "Turn light on/off";
+                    }
+                    GuiToggle(rect, light->enabled ? "On" : "Off", &light->enabled);
+                }
+                { // Light type: click to cycle Ambient -> Point -> Parallel
+                    Rectangle rect = (Rectangle){left, scrollTop, 3 * margin, 2 * margin};
+                    left += rect.width + 2;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect)) {
+                        tooltip = lightTypeTips[light->type];
+                    }
+                    if (GuiButton(rect, lightTypeLabels[light->type])) {
+                        light->type = (LightType)((light->type + 1) % lightTypeCount);
+                    }
+                }
+                { // Delete
+                    Rectangle rect = (Rectangle){right - 2 * margin, scrollTop, 2 * margin, 2 * margin};
+                    right -= rect.width + 2;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect)) {
+                        tooltip = "Delete Light";
+                    }
+
+                    if (GuiButton(rect, GuiIconText(ICON_BIN, NULL)))
+                    {
+                        RemoveLight(scene, lightIndex);
+                        --lightCount;
+
+                        if (lightCount == 0)
+                        {
+                            scene->activeLightIndex = -1;
+                        }
+                        else if (scene->activeLightIndex == lightIndex)
+                        {
+                            scene->activeLightIndex = lightIndex < lightCount ? lightIndex : lightCount - 1;
+                        }
+                        else if (scene->activeLightIndex > lightIndex)
+                        {
+                            --scene->activeLightIndex;
+                        }
+
+                        // Stop here: the next light's delete button would sit at the same spot and also
+                        // fire this frame deleting everything.
+                        break;
+                    }
+                }
+                { // Row label, click to select / deselect the light
+                    const char *label = TextFormat(" Light %3d", lightIndex);
+                    Rectangle rect = (Rectangle){left, scrollTop, right - left, 2 * margin};
+
+                    bool hovered = false;
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), rect))
+                    {
+                        if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT))
+                        {
+                            scene->activeLightIndex = (scene->activeLightIndex != lightIndex) ? lightIndex : -1;
+                        }
+                        hovered = true;
+                    }
+
+                    bool active = lightIndex == scene->activeLightIndex;
+
+                    Color backColor = GetColor(GuiGetStyle(DEFAULT, BACKGROUND_COLOR));
+                    Color textColor = GetColor(GuiGetStyle(DEFAULT, TEXT));
+                    int border = 0;
+                    if (active)
+                    {
+                        backColor = GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_PRESSED));
+                        textColor = GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_PRESSED));
+                    }
+                    else if (hovered)
+                    {
+                        backColor = GetColor(GuiGetStyle(DEFAULT, BASE_COLOR_FOCUSED));
+                        textColor = GetColor(GuiGetStyle(DEFAULT, TEXT_COLOR_FOCUSED));
+                    }
+                    if (hovered)
+                        border = 2;
+
+                    GuiDrawRectangle(rect, border, GetColor(GuiGetStyle(DEFAULT, BORDER_COLOR_FOCUSED)), backColor);
+                    GuiDrawText(label, rect, TEXT_ALIGN_LEFT, textColor);
+                }
+
+                scrollTop += rowHeight + 2;
+            }
+            EndScissorMode();
+
+            if (lock)
+                GuiUnlock();
+        }
+
+        // Edit the selected light: color, intensity, and position (point) / direction (parallel)
+        if (0 <= scene->activeLightIndex && scene->activeLightIndex < arrlen(scene->lights))
+        {
+            LightSource *light = &scene->lights[scene->activeLightIndex];
+            float left = uiLeft + margin;
+
+            { // Color (opens the shared color picker)
+                Rectangle lightColorRect = (Rectangle){left, uiTop, iconButtonSize, iconButtonSize};
+                left += iconButtonSize + 2;
+                COLOR_BUTTON(&light->color, lightColorRect, "Light color");
+            }
+
+            BOX_FLOAT_CLAMP0(&light->intensity, &left, uiTop + 4, "Light intensity");
+
+            if (light->type != LIGHT_AMBIENT) // an ambient light has no position or direction
+            {
+                bool isPoint = (light->type == LIGHT_POINT);
+                Vec3 *vec = isPoint ? &light->position : &light->direction;
+                const char *vecTip = isPoint ? "Point light position" : "Parallel light direction";
+
+                BOX_FLOAT(&vec->x, &left, uiTop + 4, vecTip);
+                BOX_FLOAT(&vec->y, &left, uiTop + 4, vecTip);
+                BOX_FLOAT(&vec->z, &left, uiTop + 4, vecTip);
+            }
+
+            uiTop += iconButtonSize + margin;
+        }
+    }
+
+
     // Global GUI elements that are drawn after all the other stuff (and maybe on top of it).
     // Those elements should also be always responsive, so we always unlock before drawing it.
     GuiUnlock();
@@ -1426,6 +1730,13 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
         }
     }
     
+    // Copy the color picker's result back into the Vec3 it was opened for. Done after the picker code above,
+    // and before forgetting the target, so the very last edit (the frame the picker closes) is not lost.
+    if (colorProxyTarget != NULL) {
+        *colorProxyTarget = colorProxy.rgb;
+        if (colorPickerValue != &colorProxy) colorProxyTarget = NULL; // picker closed
+    }
+
     {
         if (IsKeyPressed(KEY_ESCAPE)) {
             fileDialogState.windowActive = false;

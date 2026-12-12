@@ -3,7 +3,8 @@
 
 #include "math.h"
 
-typedef struct ObjTriangle {
+typedef struct ObjTriangle
+{
     Vec3i corners[3]; // each is {v, vt, vn}
 } ObjTriangle;
 typedef enum
@@ -13,7 +14,8 @@ typedef enum
     SHADING_PHONG
 } ShadingMode;
 
-typedef struct Material {
+typedef struct Material
+{
     Vec3 ambient;
     Vec3 diffuse;
     Vec3 specular;
@@ -24,14 +26,15 @@ typedef struct Material {
     float specularFactor;
 } Material;
 
-typedef struct Model {
+typedef struct Model
+{
     // Model geometry data
     int vertexCount;
     Vec3 *vertices;
     Vec3 *normals;
     // DONE(student): Add more vertex attributes
     Vec2 *texturecoords;
-    ObjTriangle* triangles;
+    ObjTriangle *triangles;
     Material material;
     ShadingMode shadingMode;
     // Model transformation data
@@ -54,11 +57,11 @@ typedef struct Model {
     unsigned int gpuVertexArrayId;
 } Model;
 Material DefaultMaterial(void);
+static void GenerateFlatNormals(Model *model);
 Model LoadModelFromObjFile(const char *filename);
 void FreeModel(Model *model);
 
 #endif // MODEL_HEADER
-
 
 // Model Implementation
 #if defined(MODEL_IMPLEMENTATION)
@@ -79,93 +82,118 @@ Material DefaultMaterial(void)
         .specular = {1.f, 1.f, 1.f},
         .emission = {0.f, 0.f, 0.f},
         .shininess = 32.f,
-        .ambientFactor = 0.1f,
-        .diffuseFactor = 1.f,
+        .ambientFactor = 0.5f,
+        .diffuseFactor = 0.5f,
         .specularFactor = 0.5f};
 }
 
-static int ParseNextInt(const char *str, int *start, int len) {
+static int ParseNextInt(const char *str, int *start, int len)
+{
     int sign = 1;
     int result = 0;
-    
+
     int i = *start;
-    for(; i < len; ++i) {
-        if(str[i] == '-') {
+    for (; i < len; ++i)
+    {
+        if (str[i] == '-')
+        {
             sign = -1;
             break;
-        } else if(str[i] >= '0' && str[i] <= '9') {
+        }
+        else if (str[i] >= '0' && str[i] <= '9')
+        {
             break;
-        } else if(str[i] == EOF || str[i] == '\n') {
+        }
+        else if (str[i] == EOF || str[i] == '\n')
+        {
             return 0;
         }
     }
-    
-    for(; i < len; ++i) {
-        if(str[i] < '0' || str[i] > '9') break;
-        
+
+    for (; i < len; ++i)
+    {
+        if (str[i] < '0' || str[i] > '9')
+            break;
+
         result *= 10;
         result += (int)(str[i] - '0');
     }
-    
+
     result *= sign;
     *start = i;
-    
+
     return result;
 }
 
-static float ParseNextFloat(const char *str, int *start, int len) {
+static float ParseNextFloat(const char *str, int *start, int len)
+{
     bool parse_before_dot = true;
     int sign = 1;
-    
+
     int i = *start;
-    for(; i < len; ++i) {
-        if(str[i] == '.') {
+    for (; i < len; ++i)
+    {
+        if (str[i] == '.')
+        {
             ++i;
             parse_before_dot = false;
             break;
-        } else if(str[i] == '-') {
+        }
+        else if (str[i] == '-')
+        {
             ++i;
             sign = -1;
             break;
-        } else if(str[i] >= '0' && str[i] <= '9') {
+        }
+        else if (str[i] >= '0' && str[i] <= '9')
+        {
             break;
-        } else if(str[i] == EOF || str[i] == '\n') {
+        }
+        else if (str[i] == EOF || str[i] == '\n')
+        {
             return 0.f;
         }
     }
-    
+
     int before_dot = 0;
     int after_dot = 0;
     int fraction_digits = 0;
-    
-    if(parse_before_dot) {
-        for(; i < len; ++i) {
-            if(str[i] < '0' || str[i] > '9') break;
-            
+
+    if (parse_before_dot)
+    {
+        for (; i < len; ++i)
+        {
+            if (str[i] < '0' || str[i] > '9')
+                break;
+
             before_dot *= 10;
             before_dot += (int)(str[i] - '0');
         }
     }
-    if(str[i] == '.') {
+    if (str[i] == '.')
+    {
         ++i;
-        for(; i < len; ++i) {
-            if(str[i] < '0' || str[i] > '9') break;
-            
+        for (; i < len; ++i)
+        {
+            if (str[i] < '0' || str[i] > '9')
+                break;
+
             after_dot *= 10;
             after_dot += (int)(str[i] - '0');
             fraction_digits++;
         }
     }
-    
-    float result = (float)before_dot + (float)after_dot/pow(10, fraction_digits);
-    
+
+    float result = (float)before_dot + (float)after_dot / pow(10, fraction_digits);
+
     result *= (float)sign;
     *start = i;
-    
+
     return result;
 }
 
-static Vec2 ParseNextVec2(const char *str, int *start, int len) {
+static Vec2 ParseNextVec2(const char *str, int *start, int len)
+{
     Vec2 v;
     int i = *start;
     v.x = ParseNextFloat(str, &i, len);
@@ -174,7 +202,8 @@ static Vec2 ParseNextVec2(const char *str, int *start, int len) {
     return v;
 }
 
-static Vec3 ParseNextVec3(const char *str, int *start, int len) {
+static Vec3 ParseNextVec3(const char *str, int *start, int len)
+{
     Vec3 v;
     int i = *start;
     v.x = ParseNextFloat(str, &i, len);
@@ -184,48 +213,56 @@ static Vec3 ParseNextVec3(const char *str, int *start, int len) {
     return v;
 }
 
-static int ParseObjIndex(const char *str, int *start, int len) {
+static int ParseObjIndex(const char *str, int *start, int len)
+{
     int i = *start;
     int sign = 1;
     int result = 0;
 
-    if (i < len && str[i] == '-') {
+    if (i < len && str[i] == '-')
+    {
         sign = -1;
         ++i;
     }
-    while (i < len && str[i] >= '0' && str[i] <= '9') {
-        result = result*10 + (str[i] - '0');
+    while (i < len && str[i] >= '0' && str[i] <= '9')
+    {
+        result = result * 10 + (str[i] - '0');
         ++i;
     }
 
     *start = i;
-    return sign*result;
+    return sign * result;
 }
 
-static Vec3i ParseNextCorner(const char *str, int *start, int len) {
+static Vec3i ParseNextCorner(const char *str, int *start, int len)
+{
     Vec3i corner = {0};
     int i = *start;
 
-    while (i < len && (str[i] == ' ' || str[i] == '\t')) ++i;
+    while (i < len && (str[i] == ' ' || str[i] == '\t'))
+        ++i;
 
-    for (int field = 0; field < 3; ++field) {
+    for (int field = 0; field < 3; ++field)
+    {
         corner.values[field] = ParseObjIndex(str, &i, len);
 
-        if (i < len && str[i] == '/') ++i; // move on to the next field
-        else break;                        // ' ', '\r', '\n' or end: corner is done
+        if (i < len && str[i] == '/')
+            ++i; // move on to the next field
+        else
+            break; // ' ', '\r', '\n' or end: corner is done
     }
 
     *start = i;
     return corner;
 }
 
-
-
-static ObjTriangle ParseNextTriangle(const char *str, int *start, int len) {
+static ObjTriangle ParseNextTriangle(const char *str, int *start, int len)
+{
     ObjTriangle triangle = {0};
     int i = *start;
 
-    for (int c = 0; c < 3; ++c) {
+    for (int c = 0; c < 3; ++c)
+    {
         triangle.corners[c] = ParseNextCorner(str, &i, len);
     }
 
@@ -233,69 +270,145 @@ static ObjTriangle ParseNextTriangle(const char *str, int *start, int len) {
     return triangle;
 }
 
+static void GenerateFlatNormals(Model *model)
+{
+    arrsetlen(model->normals, arrlen(model->triangles));
+
+    for (int i = 0; i < arrlen(model->triangles); ++i)
+    {        bool valid = true;
+
+        for (int c = 0; c < 3; ++c)
+        {
+            int index = model->triangles[i].corners[c].values[0];
+           
+            if (index < 1 || index > model->vertexCount)
+            {
+                valid = false;
+                break;
+            }
+        }
+        if (!valid)
+        {
+            model->normals[i] = (Vec3){0.f, 0.f, 0.f};
+
+            for (int c = 0; c < 3; ++c)
+                model->triangles[i].corners[c].values[2] = i + 1;
+            continue;
+        }
+        Vec3 v0 = model->vertices[model->triangles[i].corners[0].values[0] - 1];
+        Vec3 v1 = model->vertices[model->triangles[i].corners[1].values[0] - 1];
+        Vec3 v2 = model->vertices[model->triangles[i].corners[2].values[0] - 1];
+        Vec3 e1 = V3Sub(v1, v0);
+        Vec3 e2 = V3Sub(v2, v0);
+
+        Vec3 cross = V3Cross(e1, e2);
+        float lengthSquared = V3Dot(cross, cross);
+        if (lengthSquared < EPSILON * EPSILON)
+        {
+            model->normals[i] = (Vec3){0.f, 0.f, 0.f};
+        }
+        else
+        {
+            model->normals[i] = V3Normalize(cross);
+        }
+
+        model->triangles[i].corners[0].values[2] = i + 1;
+        model->triangles[i].corners[1].values[2] = i + 1;
+        model->triangles[i].corners[2].values[2] = i + 1;
+    }
+}
+
 // Helper functions end
 
-Model LoadModelFromObjFile(const char *filename) {
+Model LoadModelFromObjFile(const char *filename)
+{
     Model model = {};
     model.material = DefaultMaterial();
     model.shadingMode = SHADING_PHONG;
     int dataSize = -1;
     const char *data = (char *)LoadFileData(filename, &dataSize);
-    
+
     int lineIndex = 0;
-    for (int i = 0; i < dataSize; ++i) {
+    for (int i = 0; i < dataSize; ++i)
+    {
         // Skip whitespace
-        while ((data[i] == ' '  || data[i] == '\t' || data[i] == '\r') && (i < dataSize)) ++i;
-        
-        switch (data[i]) {
-            case '#': {
-                // OBJ comment, ignore line
-            } break;
-            
-            case 'v': {
-                ++i;
-                if (data[i] == ' ') {
-                    Vec3 v = ParseNextVec3(data, &i, dataSize);
-                    arrput(model.vertices, v);
-                } else if (data[i] == 'n') {
-                    // DONE(student)
-                    i++;
-                    Vec3 vn = ParseNextVec3(data, &i, dataSize);
-                    arrput(model.normals, vn);
-                } else if (data[i] == 't') {
-                    // DONE(student)
-                    i++;
-                    Vec2 vt = ParseNextVec2(data, &i, dataSize);
-                    arrput(model.texturecoords, vt);
-                } else {
-                    TraceLog(LOG_WARNING, "%s:%d: OBJ Loader: Unhandled character '%c' when parsing a vertex, skipping the rest of the line", filename, lineIndex, data[i]);
-                }
-            } break;
-            
-            case 'f': {
-                ++i; //skip f
-                // DONE(student): No need for arbitrary polygons, only triangles are fine
-                ObjTriangle new_triangle = ParseNextTriangle(data, &i, dataSize);
-                arrput(model.triangles, new_triangle);
-            } break;
-            
-            default: {
-                TraceLog(LOG_WARNING, "%s:%d: OBJ Loader: Unhandled character '%c' when parsing a line, skipping the rest of the line", filename, lineIndex, data[i]);
-            } break;
+        while ((data[i] == ' ' || data[i] == '\t' || data[i] == '\r') && (i < dataSize))
+            ++i;
+
+        switch (data[i])
+        {
+        case '#':
+        {
+            // OBJ comment, ignore line
         }
-        
+        break;
+
+        case 'v':
+        {
+            ++i;
+            if (data[i] == ' ')
+            {
+                Vec3 v = ParseNextVec3(data, &i, dataSize);
+                arrput(model.vertices, v);
+            }
+            else if (data[i] == 'n')
+            {
+                // DONE(student)
+                i++;
+                Vec3 vn = ParseNextVec3(data, &i, dataSize);
+                arrput(model.normals, vn);
+            }
+            else if (data[i] == 't')
+            {
+                // DONE(student)
+                i++;
+                Vec2 vt = ParseNextVec2(data, &i, dataSize);
+                arrput(model.texturecoords, vt);
+            }
+            else
+            {
+                TraceLog(LOG_WARNING, "%s:%d: OBJ Loader: Unhandled character '%c' when parsing a vertex, skipping the rest of the line", filename, lineIndex, data[i]);
+            }
+        }
+        break;
+
+        case 'f':
+        {
+            ++i; // skip f
+            // DONE(student): No need for arbitrary polygons, only triangles are fine
+            ObjTriangle new_triangle = ParseNextTriangle(data, &i, dataSize);
+            arrput(model.triangles, new_triangle);
+        }
+        break;
+
+        default:
+        {
+            TraceLog(LOG_WARNING, "%s:%d: OBJ Loader: Unhandled character '%c' when parsing a line, skipping the rest of the line", filename, lineIndex, data[i]);
+        }
+        break;
+        }
+
         // Ignore the rest of the line
-        while((data[i] != '\n') && (i < dataSize)) ++i;
-        
+        while ((data[i] != '\n') && (i < dataSize))
+            ++i;
+
         lineIndex += 1;
     }
-    
-    UnloadFileData((unsigned char*)data);
-    
+    if (arrlen(model.normals) == 0)
+    {
+        model.vertexCount = arrlen(model.vertices);
+        GenerateFlatNormals(&model);
+        printf("Vertices: %td\n", arrlen(model.vertices));
+        printf("Normals: %td\n", arrlen(model.normals));
+        printf("Triangles: %td\n", arrlen(model.triangles));
+    }
+    UnloadFileData((unsigned char *)data);
+
     return model;
 }
 
-void FreeModel(Model *model) {
+void FreeModel(Model *model)
+{
     arrfree(model->vertices);
     arrfree(model->normals);
     arrfree(model->texturecoords);

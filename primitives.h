@@ -50,6 +50,8 @@ static void BuildSequentialTriangles(Model *model) {
 struct Model MakePrimitiveTriangle()
 {
     Model model = {0};
+    model.material = DefaultMaterial();
+    model.shadingMode = SHADING_PHONG;
     arrput(model.vertices, ((Vec3){-1.f, -1.f, 0.f}));
     arrput(model.vertices, ((Vec3){1.f, -1.f, 0.f}));
     arrput(model.vertices, ((Vec3){0.f, 1.f, 0.f}));
@@ -69,6 +71,8 @@ struct Model MakePrimitiveTriangle()
 struct Model MakePrimitiveCube()
 {
     Model model = {0};
+    model.material = DefaultMaterial();
+    model.shadingMode = SHADING_PHONG;
     const Vec3 corners[] = {
         {-1.f, -1.f, -1.f},
         {1.f, -1.f, -1.f},
@@ -138,6 +142,8 @@ static void AddTriangle(Model *model, Vec3 v0, Vec3 n0, Vec3 v1, Vec3 n1, Vec3 v
 struct Model MakePrimitiveSphere()
 {        
     Model model = {0};
+    model.material = DefaultMaterial();
+    model.shadingMode = SHADING_PHONG;
     const int latitudeSegments = 12;
     const int longitudeSegments = 24;
     const float pi = 3.14159265f;
@@ -182,6 +188,8 @@ struct Model MakePrimitiveSphere()
 struct Model MakePrimitive4SidedPyramid()
 {
     Model model = {0};
+    model.material = DefaultMaterial();
+    model.shadingMode = SHADING_PHONG;
     const Vec3 corners[] = {
         {-1.f, -1.f, -1.f},
         {1.f, -1.f, -1.f},

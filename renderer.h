@@ -288,16 +288,101 @@ static void LineDrawDepth(Renderer *renderer, Vec2 p1, float z1, Vec2 p2, float 
         }
     }
 }
+static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Vec3 normal)
+{
 
-static void RasterizeTriangle(
-    Renderer *renderer,
-    Scene *scene,
-    RasterVertex v1,
-    RasterVertex v2,
-    RasterVertex v3,
-    Vec3 normalsWorld[3],
-    Vec3 positionsWorld[3],
-    Vec4 color)
+    Vec3 diffuseLight = {0.f, 0.f, 0.f};
+    Vec3 ambientLight = {0.f, 0.f, 0.f};
+    Vec3 specularLight = {0.f, 0.f, 0.f};
+    Camera *camera = &scene->cameras[scene->activeCameraIndex];
+    Vec3 viewDir = V3Sub(camera->Position, position);
+    float viewDirLengthSquared = V3Dot(viewDir, viewDir);
+    bool validViewDir = viewDirLengthSquared >= EPSILON * EPSILON;
+
+    if (validViewDir)
+    {
+        viewDir = V3Normalize(viewDir);
+    }
+
+    for (int i = 0; i < arrlen(scene->lights); ++i)
+    {
+        LightSource *light = &scene->lights[i];
+
+        if (!light->enabled)
+        {
+            continue;
+        }
+        Vec3 lightDir;
+
+        switch (light->type)
+        {
+        case LIGHT_POINT:
+        {
+            // Implement point light shading here
+            Vec3 lightVector = V3Sub(light->position, position);
+
+            if (V3Dot(lightVector, lightVector) < EPSILON * EPSILON)
+            {
+                continue;
+            }
+            lightDir = V3Normalize(lightVector);
+            break;
+        }
+
+        case LIGHT_PARALLEL:
+        {
+            // Implement parallel light shading here
+            lightDir = V3MulS(light->direction, -1.0f);
+            if (V3Dot(lightDir, lightDir) < EPSILON * EPSILON)
+            {
+                continue;
+            }
+            lightDir = V3Normalize(lightDir);
+            break;
+        }
+        case LIGHT_AMBIENT:
+        {
+            // Implement ambient light shading here
+            ambientLight = V3Add(ambientLight, V3Mul(V3MulS(light->color, light->intensity * material.ambientFactor), material.ambient));
+            continue;
+        }
+        default:
+        {
+            continue;
+        }
+        }
+
+        float NdotL = V3Dot(normal, lightDir);
+
+        if (NdotL <= 0.0f)
+        {
+            continue;
+        }
+
+        diffuseLight = V3Add(diffuseLight, V3Mul(V3MulS(light->color, NdotL * light->intensity * material.diffuseFactor), material.diffuse));
+        Vec3 reflectDir = V3Sub(V3MulS(normal, 2.0f * V3Dot(normal, lightDir)), lightDir);
+        float reflectDirLengthSquared = V3Dot(reflectDir, reflectDir);
+
+        if (reflectDirLengthSquared < EPSILON * EPSILON)
+        {
+            continue;
+        }
+        if (!validViewDir)
+        {
+            continue;
+        }
+        reflectDir = V3Normalize(reflectDir);
+        float RdotV = V3Dot(reflectDir, viewDir);
+        float specular = powf(MAX(0.0f, RdotV), material.shininess);
+        specularLight = V3Add(specularLight, V3Mul(V3MulS(light->color, specular * light->intensity * material.specularFactor), material.specular));
+    }
+
+    Vec3 finalColor = V3Add(V3Add(ambientLight, V3Add(diffuseLight, specularLight)), material.emission);
+    finalColor = V3Clamp(finalColor, 0.0f, 1.0f);
+    return finalColor;
+}
+
+static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material material, ShadingMode shadingMode, RasterVertex v1, RasterVertex v2, RasterVertex v3, Vec3 normalsWorld[3], Vec3 positionsWorld[3], Vec4 color)
 {
     int width = renderer->settings->width;
     int height = renderer->settings->height;
@@ -307,6 +392,41 @@ static void RasterizeTriangle(
     int minY = MAX(0, (int)floorf(MIN(v1.screenPosition.y, MIN(v2.screenPosition.y, v3.screenPosition.y))));
     int maxY = MIN(height - 1, (int)ceilf(MAX(v1.screenPosition.y, MAX(v2.screenPosition.y, v3.screenPosition.y))));
 
+    Vec3 center = V3MulS(
+        V3Add(V3Add(positionsWorld[0], positionsWorld[1]), positionsWorld[2]),
+        1.0f / 3.0f);
+    Vec3 edge1 = V3Sub(positionsWorld[1], positionsWorld[0]);
+    Vec3 edge2 = V3Sub(positionsWorld[2], positionsWorld[0]);
+
+    Vec3 faceNormal = V3Cross(edge1, edge2);
+    float normalLengthSquared = V3Dot(faceNormal, faceNormal);
+    if (normalLengthSquared < EPSILON * EPSILON)
+    {
+        return; // Skip this triangle if the normal is too small
+    }
+
+    faceNormal = V3Normalize(faceNormal);
+    Vec3 flatColor = {0};
+
+    if (shadingMode == SHADING_FLAT)
+    {
+        flatColor = CalculateLighting(scene, material, center, faceNormal);
+    }
+    Vec3 gouraudColors[3] = {0};
+
+    if (shadingMode == SHADING_GOURAUD)
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            gouraudColors[i] = CalculateLighting(
+                scene,
+                material,
+                positionsWorld[i],
+                normalsWorld[i]);
+        }
+        
+    }
+
     for (int y = minY; y <= maxY; ++y)
     {
         for (int x = minX; x <= maxX; ++x)
@@ -314,90 +434,54 @@ static void RasterizeTriangle(
             Vec2 p = {x + 0.5f, y + 0.5f};
             float alpha, beta, gamma;
 
-            if (!TriangleBarycentricWeights(
-                    v1.screenPosition,
-                    v2.screenPosition,
-                    v3.screenPosition,
-                    p,
-                    &alpha, &beta, &gamma))
+            if (!TriangleBarycentricWeights(v1.screenPosition, v2.screenPosition, v3.screenPosition, p, &alpha, &beta, &gamma))
                 continue;
-            float denominator =
-                alpha * v1.invW +
-                beta * v2.invW +
-                gamma * v3.invW;
+
+            float denominator = alpha * v1.invW + beta * v2.invW + gamma * v3.invW;
 
             if (fabsf(denominator) < EPSILON)
                 continue;
 
             int index = y * width + x;
-            float depth = TriangleBarycentric(
-                v1.screenPosition, v1.depth,
-                v2.screenPosition, v2.depth,
-                v3.screenPosition, v3.depth,
-                p);
+            float depth = TriangleBarycentric(v1.screenPosition, v1.depth, v2.screenPosition, v2.depth, v3.screenPosition, v3.depth, p);
             if (depth < renderer->depthBuffer[index])
             {
-                Vec3 normal =
-                    V3Add(
-                        V3Add(
-                            V3MulS(normalsWorld[0], alpha * v1.invW),
-                            V3MulS(normalsWorld[1], beta * v2.invW)),
-                        V3MulS(normalsWorld[2], gamma * v3.invW));
+                Vec3 finalColor;
 
-                normal = V3MulS(normal, 1.0f / denominator);
-                normal = V3Normalize(normal);
-
-                Vec3 position =
-                    V3Add(
-                        V3Add(
-                            V3MulS(positionsWorld[0], alpha * v1.invW),
-                            V3MulS(positionsWorld[1], beta * v2.invW)),
-                        V3MulS(positionsWorld[2], gamma * v3.invW));
-                position = V3MulS(position, 1.0f / denominator);
-                for (int i = 0; i < arrlen(scene->lights); ++i)
+                if (shadingMode == SHADING_FLAT)
                 {
-                    LightSource *light = &scene->lights[i];
-
-                    if (!light->enabled)
-                        continue;
-
-                    switch (light->type)
-                    {
-                    case LIGHT_POINT:
-                    {
-                        // Implement point light shading here
-                        Vec3 lightVector = V3Sub(light->position, position);
-                        if (V3Dot(lightVector, lightVector) < EPSILON * EPSILON)
-                        {
-                            continue;
-                        }
-                        Vec3 lightDir_Point = V3Normalize(lightVector); // Example for first vertex
-                        if (V3Dot(normal, lightDir_Point) <= 0.0f)
-                            continue;
-                        break;
-                    }
-
-                    case LIGHT_PARALLEL:
-                    {
-                        // Implement parallel light shading here
-                        Vec3 lightDir_Parallel = V3Normalize(V3MulS(light->direction, -1.0f));
-                        if (V3Dot(normal, lightDir_Parallel) <= 0.0f)
-                            continue;
-                        break;
-                    }
-                    case LIGHT_AMBIENT:
-                    {
-                        // Implement ambient light shading here
-                        continue;
-                    }
-                    default:
-                    {
-                        break;
-                    }
-                    }
+                    finalColor = flatColor;
                 }
+                else if (shadingMode == SHADING_GOURAUD)
+                {
+                    finalColor = V3MulS(
+                        V3Add(
+                            V3Add(
+                                V3MulS(gouraudColors[0], alpha * v1.invW),
+                                V3MulS(gouraudColors[1], beta * v2.invW)),
+                            V3MulS(gouraudColors[2], gamma * v3.invW)),
+                        1.0f / denominator);
+                }
+                else if (shadingMode == SHADING_PHONG){
+                    Vec3 normal = V3Add(V3Add(V3MulS(normalsWorld[0], alpha * v1.invW), V3MulS(normalsWorld[1], beta * v2.invW)), V3MulS(normalsWorld[2], gamma * v3.invW));
+                    normal = V3MulS(normal, 1.0f / denominator);
+                    float normalLengthSquared = V3Dot(normal, normal);
+                    if (normalLengthSquared < EPSILON * EPSILON)
+                    {
+                        continue; // Skip this pixel if the normal is too small
+                    }
+                    else
+                    {
+                        normal = V3Normalize(normal);
+                    }
+                    Vec3 position = V3Add(V3Add(V3MulS(positionsWorld[0], alpha * v1.invW), V3MulS(positionsWorld[1], beta * v2.invW)), V3MulS(positionsWorld[2], gamma * v3.invW));
+                    position = V3MulS(position, 1.0f / denominator);
+
+                    finalColor = CalculateLighting(scene, material, position, normal);
+                }
+                Vec4 pixelColor = {finalColor.r, finalColor.g, finalColor.b, color.a};
                 renderer->depthBuffer[index] = depth;
-                PutPixel(renderer, x, y, color);
+                PutPixel(renderer, x, y, pixelColor);
             }
         }
     }
@@ -600,12 +684,9 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
             Vec2 v3 = rv3.screenPosition;
             Vec4 black = {0.f, 0.f, 0.f, 1.f};
 
-            Vec3 positionsWorld[3] = {
-                M4MulV3(fromModelToWorld, v1_model),
-                M4MulV3(fromModelToWorld, v2_model),
-                M4MulV3(fromModelToWorld, v3_model)};
+            Vec3 positionsWorld[3] = {M4MulV3(fromModelToWorld, v1_model),M4MulV3(fromModelToWorld, v2_model),M4MulV3(fromModelToWorld, v3_model)};
 
-            RasterizeTriangle(renderer, scene, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
+            RasterizeTriangle(renderer, scene, model.material, model.shadingMode, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
 
             LineDrawDepth(renderer, v1, rv1.depth, v2, rv2.depth, black);
             LineDrawDepth(renderer, v1, rv1.depth, v3, rv3.depth, black);

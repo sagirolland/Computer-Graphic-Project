@@ -129,7 +129,7 @@ LightSource DefaultLight(void)
         .position = {0.f, 2.f, 2.f},
         .direction = {0.f, 0.f, -1.f},
         .enabled = true,
-        .hidden = false};
+        .hidden = false,};
 }
 
 #endif // SCENE_IMPLEMENTED

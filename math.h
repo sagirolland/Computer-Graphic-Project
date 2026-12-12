@@ -281,6 +281,15 @@ static Vec3 V3Cross(Vec3 v1, Vec3 v2) {
     return result;
 }
 
+static Vec3 V3Clamp(Vec3 v, float min, float max)
+{
+    Vec3 result;
+
+    result.x = CLAMP(v.x, min, max);
+    result.y = CLAMP(v.y, min, max);
+    result.z = CLAMP(v.z, min, max);
+    return result;
+}
 
 static Vec4 V4Neg(Vec4 v) { return (Vec4){-v.x, -v.y, -v.z, -v.w}; }
 
