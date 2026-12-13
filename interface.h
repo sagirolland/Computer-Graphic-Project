@@ -598,6 +598,19 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
         uiTop += 16 + margin;
     }
 
+    { // SSAA row: one button that cycles Off -> 2x -> 3x -> 4x -> Off
+        Rectangle ssaaRect = (Rectangle) { uiLeft + margin, uiTop, 90, 16 };
+        if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), ssaaRect)) {
+            tooltip = "Super sampling anti-aliasing: renders NxN samples per pixel and averages them (slower for higher N)";
+        }
+        int n = CLAMP(settings->ssaa, 1, 4);
+        const char *ssaaLabel = (n == 1) ? "SSAA: Off" : TextFormat("SSAA: %dx", n);
+        if (GuiButton(ssaaRect, ssaaLabel)) {
+            settings->ssaa = (n % 4) + 1; // 1 -> 2 -> 3 -> 4 -> 1
+        }
+        uiTop += 16 + margin;
+    }
+
     static bool showModelControls = true;
     {
         Rectangle rect = (Rectangle) { uiLeft - margin/2, uiTop + margin/2, margin, margin };

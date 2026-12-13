@@ -52,6 +52,7 @@ int main()
     renderSettings.fogColor = (Vec3){.7f, .7f, .75f};
     renderSettings.fogNear = 4.f;  // default camera sits 5 units from the origin
     renderSettings.fogFar = 12.f;
+    renderSettings.ssaa = 1; // SSAA off
     renderSettings.problemX = 300;
     renderSettings.problemY = 300;
     renderSettings.showDebugLayer = true;
@@ -92,7 +93,7 @@ int main()
                 
                 int pixelCount = renderSettings.width * renderSettings.height;
                 renderer.pixels = MemRealloc(renderer.pixels,      pixelCount * sizeof(*renderer.pixels));
-                renderer.depthBuffer = MemRealloc(renderer.depthBuffer,pixelCount * sizeof(*renderer.depthBuffer));
+                // depthBuffer (and the SSAA sample buffer) are allocated in RenderScene, they depend on the SSAA factor
                 initialized = true;
             }
         }

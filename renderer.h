@@ -29,13 +29,18 @@ typedef struct RenderSettings
     bool fogAsBackground; // paint the background with the fog color instead of the tint
     Vec3 fogColor;
     float fogNear, fogFar; // no fog closer than fogNear, full fog color beyond fogFar
+    int ssaa; // super sampling factor: 1 = off, 2/3/4 = render at NxN samples per pixel
 } RenderSettings;
 
 typedef struct Renderer
 {
     RenderSettings *settings;
-    Vec4 *pixels;
-    float *depthBuffer;
+    Vec4 *pixels; // final image, screen size (width x height) - what gets shown
+    // Everything is drawn into the sample buffers (width*N x height*N), then Downsample()
+    // averages each NxN block into 'pixels'. With N = 1 they're the same size as the screen.
+    Vec4 *samplePixels;
+    float *depthBuffer; // one depth per sample
+    int sampleWidth, sampleHeight;
 } Renderer;
 typedef struct RasterVertex
 {
@@ -69,13 +74,21 @@ Vec3 worldToScreen(Vec3 v_world, Mat4 fromWorldToCamera, Mat4 fromCameraToScreen
     return v_screen;
 }
 
+// SSAA factor N (1 = off), always kept in 1..4
+static int SsaaFactor(RenderSettings *settings)
+{
+    return CLAMP(settings->ssaa, 1, 4);
+}
+
+// Maps to the sample buffer: with SSAA N the image is N times bigger (scale and center both times N)
 Vec2 mapToScreenRange(Vec3 v_screen, Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings)
 {
     (void)fromCameraToScreen;
     (void)camera;
-    const float S = 450.f;
-    Vec2 v_mapped = {settings->width * 0.5f + v_screen.x * S,
-                     settings->height * 0.5f + v_screen.y * S};
+    int n = SsaaFactor(settings);
+    const float S = 450.f * n;
+    Vec2 v_mapped = {settings->width * n * 0.5f + v_screen.x * S,
+                     settings->height * n * 0.5f + v_screen.y * S};
     return v_mapped;
 }
 
@@ -239,10 +252,9 @@ bool PhongShadingEnabled(Scene *scene)
 
 static void PutPixel(Renderer *renderer, int x, int y, Vec4 color)
 {
-    RenderSettings *settings = renderer->settings;
-    if (x < 0 || y < 0 || x >= settings->width || y >= settings->height)
+    if (x < 0 || y < 0 || x >= renderer->sampleWidth || y >= renderer->sampleHeight)
         return;
-    renderer->pixels[y * settings->width + x] = color;
+    renderer->samplePixels[y * renderer->sampleWidth + x] = color;
 }
 
 static void LineDrawDepth(Renderer *renderer, Vec2 p1, float z1, Vec2 p2, float z2, Vec4 color)
@@ -260,8 +272,8 @@ static void LineDrawDepth(Renderer *renderer, Vec2 p1, float z1, Vec2 p2, float 
 
     int err = dx - dy;
 
-    int width = renderer->settings->width;
-    int height = renderer->settings->height;
+    int width = renderer->sampleWidth;
+    int height = renderer->sampleHeight;
 
     for (;;)
     {
@@ -410,8 +422,8 @@ static float EdgeXAtY(Vec2 p, Vec2 q, float y)
 
 static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material material, ShadingMode shadingMode, RasterVertex v1, RasterVertex v2, RasterVertex v3, Vec3 normalsWorld[3], Vec3 positionsWorld[3], Vec4 color)
 {
-    int width = renderer->settings->width;
-    int height = renderer->settings->height;
+    int width = renderer->sampleWidth;
+    int height = renderer->sampleHeight;
 
     // Scanline step 1: sort copies of the 3 screen points top -> middle -> bottom (by y).
     // v1/v2/v3 themselves stay unchanged, so the shading code below still matches them.
@@ -577,11 +589,15 @@ static void LineDraw(Renderer *renderer, int x0, int y0, int x1, int y1, Vec4 co
     }
 }
 
+// A square of 3x3 *screen* pixels centered on (x, y). With SSAA N that's (3N)x(3N) samples,
+// so after downsampling it is still 3x3 on screen.
 static void Draw3x3Square(Renderer *renderer, int x, int y, Vec4 colour)
 {
-    for (int dx = -1; dx <= 1; dx++)
+    int size = 3 * SsaaFactor(renderer->settings);
+    int start = -size / 2;
+    for (int dx = start; dx < start + size; dx++)
     {
-        for (int dy = -1; dy <= 1; dy++)
+        for (int dy = start; dy < start + size; dy++)
         {
             PutPixel(renderer, x + dx, y + dy, colour);
         }
@@ -590,17 +606,13 @@ static void Draw3x3Square(Renderer *renderer, int x, int y, Vec4 colour)
 
 static void CameraDraw(Renderer *renderer, int x, int y, Vec4 colour)
 {
-    // Draws a plus sign around x,y
+    // Draws a plus sign around x,y: 5 squares, one screen-square (3 screen pixels = 3N samples) apart
+    int step = 3 * SsaaFactor(renderer->settings);
     Draw3x3Square(renderer, x, y, colour);
-    x += 3;
-    Draw3x3Square(renderer, x, y, colour);
-    x -= 6;
-    Draw3x3Square(renderer, x, y, colour);
-    x += 3;
-    y += 3;
-    Draw3x3Square(renderer, x, y, colour);
-    y -= 6;
-    Draw3x3Square(renderer, x, y, colour);
+    Draw3x3Square(renderer, x + step, y, colour);
+    Draw3x3Square(renderer, x - step, y, colour);
+    Draw3x3Square(renderer, x, y + step, colour);
+    Draw3x3Square(renderer, x, y - step, colour);
 }
 
 static void DrawSegmentWorld(Renderer *renderer, Vec3 a_world, Vec3 b_world, Mat4 fromWorldToCamera,
@@ -622,7 +634,57 @@ static Mat3 NormalMatrix(Mat4 m)
 
 //--------------------------------------Actually Rendering the Scene------------------------------------
 
+// (Re)allocate the sample color + depth buffers when the window size or the SSAA factor changed
+static void EnsureSampleBuffers(Renderer *renderer)
+{
+    int n = SsaaFactor(renderer->settings);
+    int w = renderer->settings->width * n;
+    int h = renderer->settings->height * n;
+    if (renderer->samplePixels == NULL || w != renderer->sampleWidth || h != renderer->sampleHeight)
+    {
+        renderer->samplePixels = MemRealloc(renderer->samplePixels, w * h * sizeof(*renderer->samplePixels));
+        renderer->depthBuffer = MemRealloc(renderer->depthBuffer, w * h * sizeof(*renderer->depthBuffer));
+        renderer->sampleWidth = w;
+        renderer->sampleHeight = h;
+    }
+}
+
+// SSAA downsampling: every screen pixel = the average of its NxN block of samples
+static void Downsample(Renderer *renderer)
+{
+    RenderSettings *settings = renderer->settings;
+    int n = SsaaFactor(settings);
+    float invCount = 1.f / (float)(n * n);
+    for (int y = 0; y < settings->height; ++y)
+    {
+        for (int x = 0; x < settings->width; ++x)
+        {
+            Vec4 sum = {0};
+            for (int sy = 0; sy < n; ++sy)
+            {
+                Vec4 *row = &renderer->samplePixels[(y * n + sy) * renderer->sampleWidth + x * n];
+                for (int sx = 0; sx < n; ++sx)
+                {
+                    sum.r += row[sx].r;
+                    sum.g += row[sx].g;
+                    sum.b += row[sx].b;
+                }
+            }
+            renderer->pixels[y * settings->width + x] = (Vec4){sum.r * invCount, sum.g * invCount, sum.b * invCount, 1.f};
+        }
+    }
+}
+
+static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time);
+
 void RenderScene(Scene *scene, Renderer *renderer, double time)
+{
+    EnsureSampleBuffers(renderer);
+    RenderSceneSamples(scene, renderer, time); // draws everything into the sample buffer
+    Downsample(renderer);                      // sample buffer -> screen pixels
+}
+
+static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
 {
     // Note that 'TextFormat' uses global storage for the strings it returns, so don't save pointers
     // to those directly if you need to store them long-term, copy the result into a persistant buffer.
@@ -631,12 +693,12 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
 
     // Drawing the background (fog color if fog is on and "fog as background" is checked, else the tint)
     Vec3 background = (settings->fogEnabled && settings->fogAsBackground) ? settings->fogColor : settings->tint.rgb;
-    for (int y = 0; y < settings->height; ++y)
+    for (int y = 0; y < renderer->sampleHeight; ++y)
     {
-        for (int x = 0; x < settings->width; ++x)
+        for (int x = 0; x < renderer->sampleWidth; ++x)
         {
-            renderer->depthBuffer[y * settings->width + x] = FLT_MAX;
-            Vec4 *pixel = &renderer->pixels[y * settings->width + x];
+            renderer->depthBuffer[y * renderer->sampleWidth + x] = FLT_MAX;
+            Vec4 *pixel = &renderer->samplePixels[y * renderer->sampleWidth + x];
             pixel->r = background.r;
             pixel->g = background.g;
             pixel->b = background.b;
