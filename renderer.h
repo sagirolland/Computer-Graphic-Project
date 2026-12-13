@@ -80,15 +80,48 @@ static int SsaaFactor(RenderSettings *settings)
     return CLAMP(settings->ssaa, 1, 4);
 }
 
-// Maps to the sample buffer: with SSAA N the image is N times bigger (scale and center both times N)
+// Fixed pixel scale: 1 unit of the (aspect-1) projection = 450 screen pixels, whatever the window size
+// (HW1: "the distance between two projected points should stay constant regardless of the window size").
+#define PIXELS_PER_UNIT 450.f
+
+// How much wider/taller the window is than the 900x900 square the fixed scale covers.
+// The projection is divided by these (ViewStretchMatrix) and mapToScreenRange multiplies them back,
+// so on-screen sizes stay the same, but the unit cube's x/y walls now land exactly on the window edges.
+static void ViewStretch(RenderSettings *settings, float *ax, float *ay)
+{
+    *ax = MAX(settings->width * 0.5f / PIXELS_PER_UNIT, EPSILON);
+    *ay = MAX(settings->height * 0.5f / PIXELS_PER_UNIT, EPSILON);
+}
+
+static Mat4 ViewStretchMatrix(RenderSettings *settings)
+{
+    float ax, ay;
+    ViewStretch(settings, &ax, &ay);
+    return M4Diag(1.f / ax, 1.f / ay, 1.f, 1.f);
+}
+
+// The pixel rectangle (in the sample buffer) that the unit cube's x/y walls (-1..1) map to.
+// With the view stretch, that's exactly the whole window / buffer. Inclusive pixel ranges.
+static void CubePixelRect(RenderSettings *settings, int bufferWidth, int bufferHeight, int *minX, int *maxX, int *minY, int *maxY)
+{
+    (void)settings;
+    *minX = 0;
+    *maxX = bufferWidth - 1;
+    *minY = 0;
+    *maxY = bufferHeight - 1;
+}
+
+// Maps the unit cube's x/y (-1..1) to the sample buffer (0..width*N, 0..height*N).
+// = center + v * PIXELS_PER_UNIT * stretch * N, and PIXELS_PER_UNIT * stretch = half the window size.
 Vec2 mapToScreenRange(Vec3 v_screen, Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings)
 {
     (void)fromCameraToScreen;
     (void)camera;
     int n = SsaaFactor(settings);
-    const float S = 450.f * n;
-    Vec2 v_mapped = {settings->width * n * 0.5f + v_screen.x * S,
-                     settings->height * n * 0.5f + v_screen.y * S};
+    float halfW = settings->width * n * 0.5f;
+    float halfH = settings->height * n * 0.5f;
+    Vec2 v_mapped = {halfW + v_screen.x * halfW,
+                     halfH + v_screen.y * halfH};
     return v_mapped;
 }
 
@@ -438,9 +471,13 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
         return; // degenerate (zero-area) triangle on screen
     float invArea = 1.0f / area;
 
+    // The fill stops at the same boundary as the clipped lines: the unit cube's screen rectangle
+    int clipMinX, clipMaxX, clipMinY, clipMaxY;
+    CubePixelRect(renderer->settings, width, height, &clipMinX, &clipMaxX, &clipMinY, &clipMaxY);
+
     // Scanline step 2: rows whose center line (y + 0.5) lies in [top.y, bot.y).
-    int firstRow = MAX(0, (int)ceilf(top.y - 0.5f));
-    int lastRow = MIN(height - 1, (int)ceilf(bot.y - 0.5f) - 1);
+    int firstRow = MAX(clipMinY, (int)ceilf(top.y - 0.5f));
+    int lastRow = MIN(clipMaxY, (int)ceilf(bot.y - 0.5f) - 1);
 
     Vec3 center = V3MulS(
         V3Add(V3Add(positionsWorld[0], positionsWorld[1]), positionsWorld[2]),
@@ -491,8 +528,8 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
         float xRight = MAX(xLong, xShort);
 
         // Scanline step 4: pixels whose center (x + 0.5) lies in [xLeft, xRight).
-        int firstX = MAX(0, (int)ceilf(xLeft - 0.5f));
-        int lastX = MIN(width - 1, (int)ceilf(xRight - 0.5f) - 1);
+        int firstX = MAX(clipMinX, (int)ceilf(xLeft - 0.5f));
+        int lastX = MIN(clipMaxX, (int)ceilf(xRight - 0.5f) - 1);
 
         for (int x = firstX; x <= lastX; ++x)
         {
@@ -510,6 +547,8 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
 
             int index = y * width + x;
             float depth = alpha * v1.depth + beta * v2.depth + gamma * v3.depth;
+            if (depth < -1.f || depth > 1.f)
+                continue; // outside the unit cube in z (in front of near / past far), same as the line clipping
             if (depth < renderer->depthBuffer[index])
             {
                 Vec3 finalColor;
@@ -615,15 +654,58 @@ static void CameraDraw(Renderer *renderer, int x, int y, Vec4 colour)
     Draw3x3Square(renderer, x, y - step, colour);
 }
 
+// 3D Liang-Barsky: clip the segment a->b to the unit cube -1 <= x,y,z <= 1.
+// Done in clip space, BEFORE dividing by w (tutorial 4, slide 21): the cube is then -w <= x,y,z <= w,
+// which also handles points behind the camera correctly (w < 0 there - dividing first would flip them).
+// Each wall is written as a "distance" d that is >= 0 inside: w+x, w-x, w+y, w-y, w+z, w-z.
+// Along the line d(alpha) = d1 + alpha*(d2 - d1), so it hits the wall at alpha = d1 / (d1 - d2).
+// Returns false if no part of the segment is inside.
+static bool ClipLine(Vec4 a, Vec4 b, Vec4 *outA, Vec4 *outB)
+{
+    float da[6] = {a.w + a.x, a.w - a.x, a.w + a.y, a.w - a.y, a.w + a.z, a.w - a.z};
+    float db[6] = {b.w + b.x, b.w - b.x, b.w + b.y, b.w - b.y, b.w + b.z, b.w - b.z};
+    float u1 = 0.f; // latest entry  (start of the visible range)
+    float u2 = 1.f; // earliest exit (end of the visible range)
+
+    for (int k = 0; k < 6; ++k)
+    {
+        if (da[k] < 0.f && db[k] < 0.f)
+            return false; // both ends outside this wall -> the whole segment is outside
+        if (da[k] < 0.f)
+            u1 = MAX(u1, da[k] / (da[k] - db[k])); // start outside, end inside: entering
+        else if (db[k] < 0.f)
+            u2 = MIN(u2, da[k] / (da[k] - db[k])); // start inside, end outside: exiting
+        // both inside (includes "parallel and inside"): this wall doesn't restrict the line
+    }
+
+    if (u1 > u2)
+        return false; // exits before it enters - misses the cube
+
+    *outA = V4Lerp(a, u1, b);
+    *outB = V4Lerp(a, u2, b);
+    return true;
+}
+
+// Clip a segment given in clip space, then divide by w, map to the screen and draw it
+static void DrawLineClipped(Renderer *renderer, Vec4 aClip, Vec4 bClip, Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings, Vec4 color)
+{
+    Vec4 a, b;
+    if (!ClipLine(aClip, bClip, &a, &b))
+        return;
+    if (a.w < EPSILON || b.w < EPSILON) // can't happen after clipping (inside the cube w > 0), just a safety net
+        return;
+    Vec2 sa = mapToScreenRange((Vec3){a.x / a.w, a.y / a.w, a.z / a.w}, fromCameraToScreen, camera, settings);
+    Vec2 sb = mapToScreenRange((Vec3){b.x / b.w, b.y / b.w, b.z / b.w}, fromCameraToScreen, camera, settings);
+    LineDraw(renderer, (int)sa.x, (int)sa.y, (int)sb.x, (int)sb.y, color);
+}
+
 static void DrawSegmentWorld(Renderer *renderer, Vec3 a_world, Vec3 b_world, Mat4 fromWorldToCamera,
                              Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings, Vec4 color)
 {
-    float zNear = camera->zBounds.y;
-    if (CameraBehind(a_world, fromWorldToCamera, zNear) || CameraBehind(b_world, fromWorldToCamera, zNear))
-        return;
-    Vec2 a = mapToScreenRange(worldToScreen(a_world, fromWorldToCamera, fromCameraToScreen), fromCameraToScreen, camera, settings);
-    Vec2 b = mapToScreenRange(worldToScreen(b_world, fromWorldToCamera, fromCameraToScreen), fromCameraToScreen, camera, settings);
-    LineDraw(renderer, (int)a.x, (int)a.y, (int)b.x, (int)b.y, color);
+    Mat4 fromWorldToClip = M4MulM4(fromCameraToScreen, fromWorldToCamera);
+    Vec4 a = M4MulV4(fromWorldToClip, (Vec4){a_world.x, a_world.y, a_world.z, 1.f});
+    Vec4 b = M4MulV4(fromWorldToClip, (Vec4){b_world.x, b_world.y, b_world.z, 1.f});
+    DrawLineClipped(renderer, a, b, fromCameraToScreen, camera, settings, color);
 }
 
 static Mat3 NormalMatrix(Mat4 m)
@@ -731,6 +813,9 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
     {
         fromCameraToScreen = getM4Perspective(camera);
     }
+    // Widen the view to the window's shape (see ViewStretch). Every use of fromCameraToScreen below
+    // (triangles, lines, clipping, light/camera markers) gets the same stretched unit cube.
+    fromCameraToScreen = M4MulM4(ViewStretchMatrix(settings), fromCameraToScreen);
 
     // Going through every triangle on the model, projecting the 3D corners into 2D using the camera,
     // then drawing lines between them. We will also save the points with the max/min coordinate in each axis
@@ -848,28 +933,19 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
         if (model.showBoundingBox)
         {
             // Here we draw the bounding box: 12 lines connecting the 8 corners to form the box
-            Vec3 c_model[8] = {};
-            Vec2 c[8] = {};
-            bool tooClose = false;
+            // Corners go to clip space (not divided by w yet); each edge is then clipped to the unit cube
+            Vec4 c[8] = {};
             for (int i = 0; i < 8; ++i)
             {
-                c_model[i] = (Vec3){(i & 1) ? x_max : x_min,
-                                    (i & 2) ? y_max : y_min,
-                                    (i & 4) ? z_max : z_min};
-                // Skip the whole box if any corner is closer than the near plane
-                if (CameraBehind(M4MulV3(fromModelToWorld, c_model[i]), fromWorldToCamera, camera->zBounds.y))
-                {
-                    tooClose = true;
-                    break;
-                }
-                c_model[i] = modelToScreen(c_model[i], fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
-                c[i] = mapToScreenRange(c_model[i], fromCameraToScreen, camera, settings);
+                Vec3 c_model = (Vec3){(i & 1) ? x_max : x_min,
+                                      (i & 2) ? y_max : y_min,
+                                      (i & 4) ? z_max : z_min};
+                c[i] = modelToClip(c_model, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
             }
-            if (!tooClose)
-                for (int i = 0; i < 8; ++i)
-                    for (int b = 1; b <= 4; b <<= 1)
-                        if (!(i & b))
-                            LineDraw(renderer, c[i].x, c[i].y, c[i | b].x, c[i | b].y, white);
+            for (int i = 0; i < 8; ++i)
+                for (int b = 1; b <= 4; b <<= 1)
+                    if (!(i & b))
+                        DrawLineClipped(renderer, c[i], c[i | b], fromCameraToScreen, camera, settings, white);
         }
     }
     // Draw active light source
