@@ -917,7 +917,7 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                     GuiSlider(shininessRect, NULL, TextFormat("%.0f", mat->shininess), &mat->shininess, 1.f, 128.f);
                 }
                 uiTop += rowHeight + 2;
-                { // Row 3: emission color
+                { // Row 3: emission color + material mode (Uniform / Height)
                     left = uiLeft + margin;
                     Rectangle labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
                     GuiDrawText("emission:", labelRect, TEXT_ALIGN_LEFT, labelColor);
@@ -925,6 +925,24 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                     Rectangle emissionColorRect = (Rectangle) { left, uiTop, 16, 16 };
                     left += emissionColorRect.width + 2;
                     COLOR_BUTTON(&mat->emission, emissionColorRect, "Emission color (light the model gives off by itself)");
+
+                    // Material mode: click to cycle. Index order must match the MaterialMode enum in model.h
+                    static const char *modeLabels[] = { "Uniform", "Height", "Rings" };
+                    static const char *modeTips[] = {
+                        "Material: one material for the whole model (click for Height)",
+                        "Material: height gradient - this material at the bottom, a fixed very shiny white at the top (click for Rings)",
+                        "Material: horizontal rings alternating this material and a fixed very shiny white (click for Uniform)" };
+                    left += groupGap + 42; // line up with the second column (diffuse / shininess)
+                    labelRect = (Rectangle) { left, uiTop, labelWidth, 16 };
+                    GuiDrawText("material:", labelRect, TEXT_ALIGN_LEFT, labelColor);
+                    left += labelRect.width + 2;
+                    Rectangle modeRect = (Rectangle) { left, uiTop, 70, 16 };
+                    if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), modeRect)) {
+                        tooltip = modeTips[activeModel->materialMode];
+                    }
+                    if (GuiButton(modeRect, modeLabels[activeModel->materialMode])) {
+                        activeModel->materialMode = (MaterialMode)((activeModel->materialMode + 1) % MATERIAL_MODE_COUNT);
+                    }
                 }
                 uiTop += rowHeight;
             }

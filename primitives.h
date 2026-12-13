@@ -51,6 +51,7 @@ struct Model MakePrimitiveTriangle()
 {
     Model model = {0};
     model.material = DefaultMaterial();
+    model.materialMode = MATERIAL_UNIFORM;
     model.shadingMode = SHADING_PHONG;
     arrput(model.vertices, ((Vec3){-1.f, -1.f, 0.f}));
     arrput(model.vertices, ((Vec3){1.f, -1.f, 0.f}));
@@ -72,6 +73,7 @@ struct Model MakePrimitiveCube()
 {
     Model model = {0};
     model.material = DefaultMaterial();
+    model.materialMode = MATERIAL_UNIFORM;
     model.shadingMode = SHADING_PHONG;
     const Vec3 corners[] = {
         {-1.f, -1.f, -1.f},
@@ -143,6 +145,7 @@ struct Model MakePrimitiveSphere()
 {        
     Model model = {0};
     model.material = DefaultMaterial();
+    model.materialMode = MATERIAL_UNIFORM;
     model.shadingMode = SHADING_PHONG;
     const int latitudeSegments = 12;
     const int longitudeSegments = 24;
@@ -189,6 +192,7 @@ struct Model MakePrimitive4SidedPyramid()
 {
     Model model = {0};
     model.material = DefaultMaterial();
+    model.materialMode = MATERIAL_UNIFORM;
     model.shadingMode = SHADING_PHONG;
     const Vec3 corners[] = {
         {-1.f, -1.f, -1.f},

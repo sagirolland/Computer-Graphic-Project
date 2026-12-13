@@ -14,6 +14,15 @@ typedef enum
     SHADING_PHONG
 } ShadingMode;
 
+// How the model's material varies over its surface (non-uniform materials)
+typedef enum
+{
+    MATERIAL_UNIFORM = 0, // one material everywhere ('material')
+    MATERIAL_HEIGHT,      // blend 'material' (bottom) -> HeightTopMaterial() (top) by model-space height
+    MATERIAL_RINGS,       // horizontal rings (model-space height) alternating 'material' / HeightTopMaterial()
+    MATERIAL_MODE_COUNT
+} MaterialMode;
+
 typedef struct Material
 {
     Vec3 ambient;
@@ -36,6 +45,7 @@ typedef struct Model
     Vec2 *texturecoords;
     ObjTriangle *triangles;
     Material material;
+    MaterialMode materialMode; // MATERIAL_UNIFORM = only 'material' is used
     ShadingMode shadingMode;
     // Model transformation data
     Vec3 position;
@@ -57,6 +67,7 @@ typedef struct Model
     unsigned int gpuVertexArrayId;
 } Model;
 Material DefaultMaterial(void);
+Material HeightTopMaterial(void);
 static void GenerateFlatNormals(Model *model);
 Model LoadModelFromObjFile(const char *filename);
 void FreeModel(Model *model);
@@ -85,6 +96,20 @@ Material DefaultMaterial(void)
         .ambientFactor = 0.5f,
         .diffuseFactor = 0.5f,
         .specularFactor = 0.5f};
+}
+
+// The fixed very shiny white (not editable): the "top" of the height gradient, and every other ring in rings mode
+Material HeightTopMaterial(void)
+{
+    return (Material){
+        .ambient = {1.f, 1.f, 1.f},
+        .diffuse = {1.f, 1.f, 1.f},
+        .specular = {1.f, 1.f, 1.f},
+        .emission = {0.f, 0.f, 0.f},
+        .shininess = 128.f,      // the maximum: small, sharp highlights
+        .ambientFactor = 0.3f,
+        .diffuseFactor = 0.8f,
+        .specularFactor = 1.f};  // full-strength highlights
 }
 
 static int ParseNextInt(const char *str, int *start, int len)
@@ -324,6 +349,7 @@ Model LoadModelFromObjFile(const char *filename)
 {
     Model model = {};
     model.material = DefaultMaterial();
+    model.materialMode = MATERIAL_UNIFORM;
     model.shadingMode = SHADING_PHONG;
     int dataSize = -1;
     const char *data = (char *)LoadFileData(filename, &dataSize);

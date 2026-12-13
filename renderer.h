@@ -453,7 +453,38 @@ static float EdgeXAtY(Vec2 p, Vec2 q, float y)
     return p.x + t * (q.x - p.x);
 }
 
-static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material material, ShadingMode shadingMode, RasterVertex v1, RasterVertex v2, RasterVertex v3, Vec3 normalsWorld[3], Vec3 positionsWorld[3], Vec4 color)
+// Blend two materials: t = 0 -> a, t = 1 -> b, in between every field is mixed linearly
+static Material MixMaterial(Material a, Material b, float t)
+{
+    Material m;
+    m.ambient = V3Lerp(a.ambient, t, b.ambient);
+    m.diffuse = V3Lerp(a.diffuse, t, b.diffuse);
+    m.specular = V3Lerp(a.specular, t, b.specular);
+    m.emission = V3Lerp(a.emission, t, b.emission);
+    m.shininess = a.shininess + t * (b.shininess - a.shininess);
+    m.ambientFactor = a.ambientFactor + t * (b.ambientFactor - a.ambientFactor);
+    m.diffuseFactor = a.diffuseFactor + t * (b.diffuseFactor - a.diffuseFactor);
+    m.specularFactor = a.specularFactor + t * (b.specularFactor - a.specularFactor);
+    return m;
+}
+
+#define RING_COUNT 10            // number of (regular + shiny) ring pairs over the model's height (rings mode)
+#define SHINY_RING_FRACTION 0.05f // how much of each pair is the shiny ring: 0.2 -> shiny rings 1/4 the width of regular ones
+
+// Rings mode: the height t (0 = bottom .. 1 = top) is split into RING_COUNT equal periods.
+// The bottom SHINY_RING_FRACTION of each period is a thin shiny ring (material2), the rest is the regular material.
+static bool InShinyRing(float t)
+{
+    float period = t * RING_COUNT;
+    float positionInPeriod = period - floorf(period); // 0..1 within the current period
+    return positionInPeriod < SHINY_RING_FRACTION;
+}
+
+// material2 == NULL: uniform material.
+// rings == false: the material at a point is MixMaterial(material, *material2, t)            (height gradient)
+// rings == true:  the material at a point is material or *material2, alternating by ring of t (rings)
+// t is given per vertex in blend[3] (0..1) and interpolated like any other vertex attribute.
+static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material material, const Material *material2, bool rings, float blend[3], ShadingMode shadingMode, RasterVertex v1, RasterVertex v2, RasterVertex v3, Vec3 normalsWorld[3], Vec3 positionsWorld[3], Vec4 color)
 {
     int width = renderer->sampleWidth;
     int height = renderer->sampleHeight;
@@ -495,9 +526,25 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
     faceNormal = V3Normalize(faceNormal);
     Vec3 flatColor = {0};
 
+    // Rings: a ring can be narrower than a triangle, so the ring is chosen per pixel in every shading mode.
+    // Flat/Gouraud still light only once per triangle/vertex - just twice: once with each ring's material.
+    bool ringsMode = rings && material2 != NULL;
+    Vec3 flatColorShiny = {0};          // rings: flat color with the shiny ring material
+    Vec3 gouraudColorsShiny[3] = {0};   // rings: per-vertex colors with the shiny ring material
+
     if (shadingMode == SHADING_FLAT)
     {
-        flatColor = CalculateLighting(scene, material, center, faceNormal);
+        if (ringsMode)
+        {
+            flatColor = CalculateLighting(scene, material, center, faceNormal);
+            flatColorShiny = CalculateLighting(scene, *material2, center, faceNormal);
+        }
+        else
+        {
+            // Flat: one material for the whole triangle, at its center (average of the 3 vertex blends)
+            Material centerMaterial = material2 ? MixMaterial(material, *material2, (blend[0] + blend[1] + blend[2]) / 3.f) : material;
+            flatColor = CalculateLighting(scene, centerMaterial, center, faceNormal);
+        }
     }
     Vec3 cameraPosition = scene->cameras[scene->activeCameraIndex].Position; // for fog distance
     Vec3 gouraudColors[3] = {0};
@@ -506,13 +553,21 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
     {
         for (int i = 0; i < 3; ++i)
         {
+            if (ringsMode)
+            {
+                gouraudColors[i] = CalculateLighting(scene, material, positionsWorld[i], normalsWorld[i]);
+                gouraudColorsShiny[i] = CalculateLighting(scene, *material2, positionsWorld[i], normalsWorld[i]);
+                continue;
+            }
+            // Gouraud: each vertex is lit with its own material
+            Material vertexMaterial = material2 ? MixMaterial(material, *material2, blend[i]) : material;
             gouraudColors[i] = CalculateLighting(
                 scene,
-                material,
+                vertexMaterial,
                 positionsWorld[i],
                 normalsWorld[i]);
         }
-        
+
     }
 
     for (int y = firstRow; y <= lastRow; ++y)
@@ -553,18 +608,27 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
             {
                 Vec3 finalColor;
 
+                // Rings: this pixel's height t (perspective-correct) -> is it in a shiny ring?
+                bool shinyRing = false;
+                if (ringsMode)
+                {
+                    float t = (blend[0] * alpha * v1.invW + blend[1] * beta * v2.invW + blend[2] * gamma * v3.invW) / denominator;
+                    shinyRing = InShinyRing(t);
+                }
+
                 if (shadingMode == SHADING_FLAT)
                 {
-                    finalColor = flatColor;
+                    finalColor = shinyRing ? flatColorShiny : flatColor;
                 }
                 else if (shadingMode == SHADING_GOURAUD)
                 {
+                    Vec3 *colors = shinyRing ? gouraudColorsShiny : gouraudColors;
                     finalColor = V3MulS(
                         V3Add(
                             V3Add(
-                                V3MulS(gouraudColors[0], alpha * v1.invW),
-                                V3MulS(gouraudColors[1], beta * v2.invW)),
-                            V3MulS(gouraudColors[2], gamma * v3.invW)),
+                                V3MulS(colors[0], alpha * v1.invW),
+                                V3MulS(colors[1], beta * v2.invW)),
+                            V3MulS(colors[2], gamma * v3.invW)),
                         1.0f / denominator);
                 }
                 else if (shadingMode == SHADING_PHONG){
@@ -582,7 +646,18 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
                     Vec3 position = V3Add(V3Add(V3MulS(positionsWorld[0], alpha * v1.invW), V3MulS(positionsWorld[1], beta * v2.invW)), V3MulS(positionsWorld[2], gamma * v3.invW));
                     position = V3MulS(position, 1.0f / denominator);
 
-                    finalColor = CalculateLighting(scene, material, position, normal);
+                    // Phong: blend value interpolated per pixel (perspective-correct, like the normal)
+                    Material pixelMaterial = material;
+                    if (ringsMode)
+                    {
+                        pixelMaterial = shinyRing ? *material2 : material;
+                    }
+                    else if (material2)
+                    {
+                        float t = (blend[0] * alpha * v1.invW + blend[1] * beta * v2.invW + blend[2] * gamma * v3.invW) / denominator;
+                        pixelMaterial = MixMaterial(material, *material2, t);
+                    }
+                    finalColor = CalculateLighting(scene, pixelMaterial, position, normal);
                 }
                 if (renderer->settings->fogEnabled)
                 {
@@ -846,6 +921,24 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
         float z_max = 0;
         float z_min = 0;
 
+        // Non-uniform material (height): the model-space height range, so each vertex gets
+        // t = (y - heightMin) / (heightMax - heightMin): 0 at the bottom, 1 at the top
+        const Material *material2 = NULL; // NULL = uniform material
+        Material heightTop = HeightTopMaterial();
+        float heightMin = 0.f, heightRange = 1.f;
+        if ((model.materialMode == MATERIAL_HEIGHT || model.materialMode == MATERIAL_RINGS) && arrlen(model.vertices) > 0)
+        {
+            material2 = &heightTop;
+            float heightMax = model.vertices[0].y;
+            heightMin = model.vertices[0].y;
+            for (int v = 1; v < arrlen(model.vertices); ++v)
+            {
+                heightMin = MIN(heightMin, model.vertices[v].y);
+                heightMax = MAX(heightMax, model.vertices[v].y);
+            }
+            heightRange = MAX(heightMax - heightMin, EPSILON); // flat model: avoid dividing by 0
+        }
+
         for (int i = 0; i < arrlen(triangles); i += 1)
         {
             Vec3 normalsWorld[3] = {0};
@@ -897,7 +990,15 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
 
             Vec3 positionsWorld[3] = {M4MulV3(fromModelToWorld, v1_model),M4MulV3(fromModelToWorld, v2_model),M4MulV3(fromModelToWorld, v3_model)};
 
-            RasterizeTriangle(renderer, scene, model.material, model.shadingMode, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
+            float blend[3] = {0.f, 0.f, 0.f};
+            if (material2)
+            {
+                blend[0] = (v1_model.y - heightMin) / heightRange;
+                blend[1] = (v2_model.y - heightMin) / heightRange;
+                blend[2] = (v3_model.y - heightMin) / heightRange;
+            }
+
+            RasterizeTriangle(renderer, scene, model.material, material2, model.materialMode == MATERIAL_RINGS, blend, model.shadingMode, rv1, rv2, rv3, normalsWorld, positionsWorld, modelColor);
 
             // LineDrawDepth(renderer, v1, rv1.depth, v2, rv2.depth, black);
             // LineDrawDepth(renderer, v1, rv1.depth, v3, rv3.depth, black);
