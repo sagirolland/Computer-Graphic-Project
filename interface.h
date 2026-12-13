@@ -563,7 +563,41 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
         BOX_INT(&settings->problemY, &left, uiTop + 4, "Problem Pixel Y");
     }
     uiTop += iconButtonSize + margin;
-    
+
+    { // Fog row: [x] fog  [color]  near [ ]  far [ ]  [x] background
+        float left = uiLeft + margin;
+        Color textColor = GetColor(GuiGetStyle(DEFAULT, TEXT));
+
+        Rectangle fogCheck = (Rectangle) { left, uiTop, 16, 16 };
+        if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), fogCheck)) {
+            tooltip = settings->fogEnabled ? "Turn fog off" : "Turn fog on";
+        }
+        GuiCheckBox(fogCheck, "fog", &settings->fogEnabled);
+        left += 16 + 30;
+
+        Rectangle fogColorRect = (Rectangle) { left, uiTop, 16, 16 };
+        COLOR_BUTTON(&settings->fogColor, fogColorRect, "Fog color");
+        left += 16 + 10;
+
+        GuiDrawText("near", (Rectangle) { left, uiTop, 28, 16 }, TEXT_ALIGN_LEFT, textColor);
+        left += 28;
+        BOX_FLOAT_CLAMP0(&settings->fogNear, &left, uiTop, "Fog starts at this distance from the camera");
+        left += 6;
+        GuiDrawText("far", (Rectangle) { left, uiTop, 20, 16 }, TEXT_ALIGN_LEFT, textColor);
+        left += 20;
+        BOX_FLOAT_CLAMP0(&settings->fogFar, &left, uiTop, "Full fog color at this distance and beyond");
+        settings->fogFar = MAX(settings->fogFar, settings->fogNear); // far can't be closer than near
+        left += 6;
+
+        Rectangle bgCheck = (Rectangle) { left, uiTop, 16, 16 };
+        if (!GuiIsLocked() && CheckCollisionPointRec(GetMousePosition(), bgCheck)) {
+            tooltip = "Use the fog color as the background (when fog is on)";
+        }
+        GuiCheckBox(bgCheck, "background", &settings->fogAsBackground);
+
+        uiTop += 16 + margin;
+    }
+
     static bool showModelControls = true;
     {
         Rectangle rect = (Rectangle) { uiLeft - margin/2, uiTop + margin/2, margin, margin };
@@ -766,6 +800,22 @@ void CreateInterface(RenderSettings *settings, Scene *scene) {
                 BOX_FLOAT(&activeModel->scale.x, &left, uiTop, "Drag vertically to scale along X");
                 BOX_FLOAT(&activeModel->scale.y, &left, uiTop, "Drag vertically to scale along Y");
                 BOX_FLOAT(&activeModel->scale.z, &left, uiTop, "Drag vertically to scale along Z");
+
+                // Uniform scale: one box that scales X, Y and Z by the same factor (keeps the proportions).
+                // It shows scale.x; when changed, all three axes are multiplied by (new / old).
+                {
+                    Rectangle allRect = (Rectangle) { left + 6, uiTop, 22, 16 };
+                    GuiDrawText("all:", allRect, TEXT_ALIGN_LEFT, GetColor(GuiGetStyle(DEFAULT, TEXT)));
+                    left += 6 + allRect.width;
+
+                    float before = MAX(activeModel->scale.x, 0.01f);
+                    float uniform = before;
+                    BOX_FLOAT(&uniform, &left, uiTop, "Drag vertically to scale uniformly (X, Y and Z together)");
+                    if (uniform != before) {
+                        float factor = MAX(uniform, 0.01f) / before;
+                        activeModel->scale = V3MulS(activeModel->scale, factor);
+                    }
+                }
                 // Never 0 (or negative): that would flatten the model and make the normal matrix singular
                 activeModel->scale.x = MAX(activeModel->scale.x, 0.01f);
                 activeModel->scale.y = MAX(activeModel->scale.y, 0.01f);

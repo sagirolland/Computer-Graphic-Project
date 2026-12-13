@@ -47,6 +47,11 @@ int main()
     
     RenderSettings renderSettings = {};
     renderSettings.tint = (Vec4){.42f, .20f, .47f, 1.f};
+    renderSettings.fogEnabled = false;
+    renderSettings.fogAsBackground = true;
+    renderSettings.fogColor = (Vec3){.7f, .7f, .75f};
+    renderSettings.fogNear = 4.f;  // default camera sits 5 units from the origin
+    renderSettings.fogFar = 12.f;
     renderSettings.problemX = 300;
     renderSettings.problemY = 300;
     renderSettings.showDebugLayer = true;

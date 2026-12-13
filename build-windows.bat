@@ -28,7 +28,7 @@ REM /I instructs the compiler to search #include files and libraries in the path
 REM /Fe specifies the output executable name
 REM /link specify linker flags and input library. /LIBPATH:path adds a path to search .lib files
 REM /NODEFAULTLIB removes libraries that otherwise would be linked by default
-clang-cl /nologo /Zi /Od /I"%SRC_ROOT%lib\include" ^
+clang-cl /nologo /Zi /O2 /I"%SRC_ROOT%lib\include" ^
     "%SRC_ROOT%\main.c" ^
     /Fe"cg" ^
     /link /LIBPATH:"%SRC_ROOT%lib\lib-win" /NODEFAULTLIB:LIBCMT ^

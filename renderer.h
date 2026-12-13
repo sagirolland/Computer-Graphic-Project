@@ -24,6 +24,11 @@ typedef struct RenderSettings
     int problemX, problemY;
     RenderingMethod renderingMethod;
     bool showCameraWidgets;
+    // Fog (linear, by distance from the camera)
+    bool fogEnabled;
+    bool fogAsBackground; // paint the background with the fog color instead of the tint
+    Vec3 fogColor;
+    float fogNear, fogFar; // no fog closer than fogNear, full fog color beyond fogFar
 } RenderSettings;
 
 typedef struct Renderer
@@ -166,6 +171,7 @@ float TriangleBarycentric(Vec2 p1, float t1, Vec2 p2, float t2, Vec2 p3, float t
     float gamma = 1.0f - alpha - beta;
     return alpha * t1 + beta * t2 + gamma * t3;
 }
+
 static bool TriangleDepthAt(Vec2 p1, float z1, Vec2 p2, float z2, Vec2 p3, float z3, Vec2 p, float *depth)
 {
     float area = V2Cross(V2Sub(p2, p1), V2Sub(p3, p1));
@@ -218,6 +224,7 @@ static void PhongShadingCalculation(Scene *scene, Model *model, int triangleInde
     // Store the result in the provided color pointer
     // Note: You may need to calculate the triangle's center and normal for this calculation
 }
+
 bool PhongShadingEnabled(Scene *scene)
 {
     for (int i = 0; i < arrlen(scene->models); i++)
@@ -288,6 +295,7 @@ static void LineDrawDepth(Renderer *renderer, Vec2 p1, float z1, Vec2 p2, float 
         }
     }
 }
+
 static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Vec3 normal)
 {
 
@@ -382,15 +390,45 @@ static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Ve
     return finalColor;
 }
 
+// Linear fog: f = (distance - near) / (far - near), clamped to 0..1.
+// f = 0 -> the lit color unchanged, f = 1 -> fully the fog color, in between -> a blend.
+static Vec3 ApplyFog(RenderSettings *settings, Vec3 litColor, float distance)
+{
+    float range = settings->fogFar - settings->fogNear;
+    float f = (range > EPSILON) ? (distance - settings->fogNear) / range : (distance >= settings->fogFar ? 1.f : 0.f);
+    f = CLAMP(f, 0.f, 1.f);
+    return V3Add(V3MulS(litColor, 1.f - f), V3MulS(settings->fogColor, f));
+}
+
+// Where a horizontal line at height y crosses the edge P->Q:
+// t = how far down the edge we are (0..1), x moves by the same fraction.
+static float EdgeXAtY(Vec2 p, Vec2 q, float y)
+{
+    float t = (y - p.y) / (q.y - p.y);
+    return p.x + t * (q.x - p.x);
+}
+
 static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material material, ShadingMode shadingMode, RasterVertex v1, RasterVertex v2, RasterVertex v3, Vec3 normalsWorld[3], Vec3 positionsWorld[3], Vec4 color)
 {
     int width = renderer->settings->width;
     int height = renderer->settings->height;
-    int minX = MAX(0, (int)floorf(MIN(v1.screenPosition.x, MIN(v2.screenPosition.x, v3.screenPosition.x))));
-    int maxX = MIN(width - 1, (int)ceilf(MAX(v1.screenPosition.x, MAX(v2.screenPosition.x, v3.screenPosition.x))));
 
-    int minY = MAX(0, (int)floorf(MIN(v1.screenPosition.y, MIN(v2.screenPosition.y, v3.screenPosition.y))));
-    int maxY = MIN(height - 1, (int)ceilf(MAX(v1.screenPosition.y, MAX(v2.screenPosition.y, v3.screenPosition.y))));
+    // Scanline step 1: sort copies of the 3 screen points top -> middle -> bottom (by y).
+    // v1/v2/v3 themselves stay unchanged, so the shading code below still matches them.
+    Vec2 top = v1.screenPosition, mid = v2.screenPosition, bot = v3.screenPosition, tmp;
+    if (mid.y < top.y) { tmp = top; top = mid; mid = tmp; }
+    if (bot.y < top.y) { tmp = top; top = bot; bot = tmp; }
+    if (bot.y < mid.y) { tmp = mid; mid = bot; bot = tmp; }
+
+    // Triangle area in screen space, computed once (used for alpha/beta/gamma per pixel).
+    float area = V2Cross(V2Sub(v2.screenPosition, v1.screenPosition), V2Sub(v3.screenPosition, v1.screenPosition));
+    if (fabsf(area) < EPSILON)
+        return; // degenerate (zero-area) triangle on screen
+    float invArea = 1.0f / area;
+
+    // Scanline step 2: rows whose center line (y + 0.5) lies in [top.y, bot.y).
+    int firstRow = MAX(0, (int)ceilf(top.y - 0.5f));
+    int lastRow = MIN(height - 1, (int)ceilf(bot.y - 0.5f) - 1);
 
     Vec3 center = V3MulS(
         V3Add(V3Add(positionsWorld[0], positionsWorld[1]), positionsWorld[2]),
@@ -412,6 +450,7 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
     {
         flatColor = CalculateLighting(scene, material, center, faceNormal);
     }
+    Vec3 cameraPosition = scene->cameras[scene->activeCameraIndex].Position; // for fog distance
     Vec3 gouraudColors[3] = {0};
 
     if (shadingMode == SHADING_GOURAUD)
@@ -427,15 +466,30 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
         
     }
 
-    for (int y = minY; y <= maxY; ++y)
+    for (int y = firstRow; y <= lastRow; ++y)
     {
-        for (int x = minX; x <= maxX; ++x)
-        {
-            Vec2 p = {x + 0.5f, y + 0.5f};
-            float alpha, beta, gamma;
+        float rowY = y + 0.5f; // the line through the centers of this row's pixels
 
-            if (!TriangleBarycentricWeights(v1.screenPosition, v2.screenPosition, v3.screenPosition, p, &alpha, &beta, &gamma))
-                continue;
+        // Scanline step 3: where the row line crosses the triangle.
+        // The long edge (top->bot) is crossed by every row; the short edge is
+        // top->mid above the middle vertex, and mid->bot from it downward.
+        float xLong = EdgeXAtY(top, bot, rowY);
+        float xShort = (rowY < mid.y) ? EdgeXAtY(top, mid, rowY) : EdgeXAtY(mid, bot, rowY);
+        float xLeft = MIN(xLong, xShort);
+        float xRight = MAX(xLong, xShort);
+
+        // Scanline step 4: pixels whose center (x + 0.5) lies in [xLeft, xRight).
+        int firstX = MAX(0, (int)ceilf(xLeft - 0.5f));
+        int lastX = MIN(width - 1, (int)ceilf(xRight - 0.5f) - 1);
+
+        for (int x = firstX; x <= lastX; ++x)
+        {
+            Vec2 p = {x + 0.5f, rowY};
+
+            // Pixel is inside by construction - only compute the weights (no inside test).
+            float alpha = V2Cross(V2Sub(v2.screenPosition, p), V2Sub(v3.screenPosition, p)) * invArea;
+            float beta = V2Cross(V2Sub(v3.screenPosition, p), V2Sub(v1.screenPosition, p)) * invArea;
+            float gamma = 1.f - alpha - beta;
 
             float denominator = alpha * v1.invW + beta * v2.invW + gamma * v3.invW;
 
@@ -443,7 +497,7 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
                 continue;
 
             int index = y * width + x;
-            float depth = TriangleBarycentric(v1.screenPosition, v1.depth, v2.screenPosition, v2.depth, v3.screenPosition, v3.depth, p);
+            float depth = alpha * v1.depth + beta * v2.depth + gamma * v3.depth;
             if (depth < renderer->depthBuffer[index])
             {
                 Vec3 finalColor;
@@ -478,6 +532,15 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
                     position = V3MulS(position, 1.0f / denominator);
 
                     finalColor = CalculateLighting(scene, material, position, normal);
+                }
+                if (renderer->settings->fogEnabled)
+                {
+                    // World position of this pixel (perspective-correct), then its distance from the camera
+                    Vec3 fogPosition = V3Add(V3Add(V3MulS(positionsWorld[0], alpha * v1.invW), V3MulS(positionsWorld[1], beta * v2.invW)), V3MulS(positionsWorld[2], gamma * v3.invW));
+                    fogPosition = V3MulS(fogPosition, 1.0f / denominator);
+                    Vec3 toCamera = V3Sub(fogPosition, cameraPosition);
+                    float distance = sqrtf(V3Dot(toCamera, toCamera));
+                    finalColor = ApplyFog(renderer->settings, finalColor, distance);
                 }
                 Vec4 pixelColor = {finalColor.r, finalColor.g, finalColor.b, color.a};
                 renderer->depthBuffer[index] = depth;
@@ -566,16 +629,17 @@ void RenderScene(Scene *scene, Renderer *renderer, double time)
     DrawText(TextFormat("Drawing scene with %d models", arrlen(scene->models)), 400, 100, 10, BLACK);
     RenderSettings *settings = renderer->settings;
 
-    // Drawing the background
+    // Drawing the background (fog color if fog is on and "fog as background" is checked, else the tint)
+    Vec3 background = (settings->fogEnabled && settings->fogAsBackground) ? settings->fogColor : settings->tint.rgb;
     for (int y = 0; y < settings->height; ++y)
     {
         for (int x = 0; x < settings->width; ++x)
         {
             renderer->depthBuffer[y * settings->width + x] = FLT_MAX;
             Vec4 *pixel = &renderer->pixels[y * settings->width + x];
-            pixel->r = settings->tint.r;
-            pixel->g = settings->tint.g;
-            pixel->b = settings->tint.b;
+            pixel->r = background.r;
+            pixel->g = background.g;
+            pixel->b = background.b;
             pixel->a = 1.f;
         }
     }
