@@ -80,8 +80,6 @@ static int SsaaFactor(RenderSettings *settings)
     return CLAMP(settings->ssaa, 1, 4);
 }
 
-// Fixed pixel scale: 1 unit of the (aspect-1) projection = 450 screen pixels, whatever the window size
-// (HW1: "the distance between two projected points should stay constant regardless of the window size").
 #define PIXELS_PER_UNIT 450.f
 
 // How much wider/taller the window is than the 900x900 square the fixed scale covers.
@@ -112,7 +110,6 @@ static void CubePixelRect(RenderSettings *settings, int bufferWidth, int bufferH
 }
 
 // Maps the unit cube's x/y (-1..1) to the sample buffer (0..width*N, 0..height*N).
-// = center + v * PIXELS_PER_UNIT * stretch * N, and PIXELS_PER_UNIT * stretch = half the window size.
 Vec2 mapToScreenRange(Vec3 v_screen, Mat4 fromCameraToScreen, Camera *camera, RenderSettings *settings)
 {
     (void)fromCameraToScreen;
@@ -158,16 +155,12 @@ static bool ModelToRasterVertex(Vec3 vertex, Mat4 fromModelToWorld, Mat4 fromWor
 {
     Vec4 clip = modelToClip(vertex, fromModelToWorld, fromWorldToCamera, fromCameraToScreen);
 
-    // מניעת חלוקה באפס או במספר קרוב לאפס
     if (!isfinite(clip.w) || ABS(clip.w) < EPSILON)
         return false;
 
     out->invW = 1.0f / clip.w;
-
     Vec3 ndc = {clip.x * out->invW, clip.y * out->invW, clip.z * out->invW};
-
     out->screenPosition = mapToScreenRange(ndc, fromCameraToScreen, camera, settings);
-
     out->depth = ndc.z;
 
     return true;
@@ -263,14 +256,6 @@ static bool TriangleBarycentricWeights(Vec2 p1, Vec2 p2, Vec2 p3, Vec2 p, float 
     return true;
 }
 
-static void PhongShadingCalculation(Scene *scene, Model *model, int triangleIndex, Vec3 *color)
-{
-    // DO(student): Implement Phong shading calculation
-    // Use the model's material properties and the scene's lights to compute the color at the triangle's center
-    // Store the result in the provided color pointer
-    // Note: You may need to calculate the triangle's center and normal for this calculation
-}
-
 bool PhongShadingEnabled(Scene *scene)
 {
     for (int i = 0; i < arrlen(scene->models); i++)
@@ -352,25 +337,20 @@ static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Ve
     float viewDirLengthSquared = V3Dot(viewDir, viewDir);
     bool validViewDir = viewDirLengthSquared >= EPSILON * EPSILON;
 
-    if (validViewDir)
-    {
+    if (validViewDir){
         viewDir = V3Normalize(viewDir);
     }
 
-    for (int i = 0; i < arrlen(scene->lights); ++i)
-    {
+    for (int i = 0; i < arrlen(scene->lights); ++i){
         LightSource *light = &scene->lights[i];
 
-        if (!light->enabled)
-        {
+        if (!light->enabled){
             continue;
         }
         Vec3 lightDir;
 
-        switch (light->type)
-        {
-        case LIGHT_POINT:
-        {
+        switch (light->type){
+        case LIGHT_POINT:{
             // Implement point light shading here
             Vec3 lightVector = V3Sub(light->position, position);
 
@@ -382,8 +362,7 @@ static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Ve
             break;
         }
 
-        case LIGHT_PARALLEL:
-        {
+        case LIGHT_PARALLEL:{
             // Implement parallel light shading here
             lightDir = V3MulS(light->direction, -1.0f);
             if (V3Dot(lightDir, lightDir) < EPSILON * EPSILON)
@@ -393,22 +372,19 @@ static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Ve
             lightDir = V3Normalize(lightDir);
             break;
         }
-        case LIGHT_AMBIENT:
-        {
+        case LIGHT_AMBIENT:{
             // Implement ambient light shading here
             ambientLight = V3Add(ambientLight, V3Mul(V3MulS(light->color, light->intensity * material.ambientFactor), material.ambient));
             continue;
         }
-        default:
-        {
+        default:{
             continue;
         }
         }
 
         float NdotL = V3Dot(normal, lightDir);
 
-        if (NdotL <= 0.0f)
-        {
+        if (NdotL <= 0.0f){
             continue;
         }
 
@@ -416,12 +392,10 @@ static Vec3 CalculateLighting(Scene *scene, Material material, Vec3 position, Ve
         Vec3 reflectDir = V3Sub(V3MulS(normal, 2.0f * V3Dot(normal, lightDir)), lightDir);
         float reflectDirLengthSquared = V3Dot(reflectDir, reflectDir);
 
-        if (reflectDirLengthSquared < EPSILON * EPSILON)
-        {
+        if (reflectDirLengthSquared < EPSILON * EPSILON){
             continue;
         }
-        if (!validViewDir)
-        {
+        if (!validViewDir){
             continue;
         }
         reflectDir = V3Normalize(reflectDir);
@@ -468,15 +442,15 @@ static Material MixMaterial(Material a, Material b, float t)
     return m;
 }
 
-#define RING_COUNT 10            // number of (regular + shiny) ring pairs over the model's height (rings mode)
-#define SHINY_RING_FRACTION 0.05f // how much of each pair is the shiny ring: 0.2 -> shiny rings 1/4 the width of regular ones
+#define RING_COUNT 10            
+#define SHINY_RING_FRACTION 0.05f 
 
 // Rings mode: the height t (0 = bottom .. 1 = top) is split into RING_COUNT equal periods.
 // The bottom SHINY_RING_FRACTION of each period is a thin shiny ring (material2), the rest is the regular material.
 static bool InShinyRing(float t)
 {
     float period = t * RING_COUNT;
-    float positionInPeriod = period - floorf(period); // 0..1 within the current period
+    float positionInPeriod = period - floorf(period);
     return positionInPeriod < SHINY_RING_FRACTION;
 }
 
@@ -549,12 +523,9 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
     Vec3 cameraPosition = scene->cameras[scene->activeCameraIndex].Position; // for fog distance
     Vec3 gouraudColors[3] = {0};
 
-    if (shadingMode == SHADING_GOURAUD)
-    {
-        for (int i = 0; i < 3; ++i)
-        {
-            if (ringsMode)
-            {
+    if (shadingMode == SHADING_GOURAUD){
+        for (int i = 0; i < 3; ++i){
+            if (ringsMode){
                 gouraudColors[i] = CalculateLighting(scene, material, positionsWorld[i], normalsWorld[i]);
                 gouraudColorsShiny[i] = CalculateLighting(scene, *material2, positionsWorld[i], normalsWorld[i]);
                 continue;
@@ -570,13 +541,9 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
 
     }
 
-    for (int y = firstRow; y <= lastRow; ++y)
-    {
-        float rowY = y + 0.5f; // the line through the centers of this row's pixels
+    for (int y = firstRow; y <= lastRow; ++y){
+        float rowY = y + 0.5f;
 
-        // Scanline step 3: where the row line crosses the triangle.
-        // The long edge (top->bot) is crossed by every row; the short edge is
-        // top->mid above the middle vertex, and mid->bot from it downward.
         float xLong = EdgeXAtY(top, bot, rowY);
         float xShort = (rowY < mid.y) ? EdgeXAtY(top, mid, rowY) : EdgeXAtY(mid, bot, rowY);
         float xLeft = MIN(xLong, xShort);
@@ -586,11 +553,9 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
         int firstX = MAX(clipMinX, (int)ceilf(xLeft - 0.5f));
         int lastX = MIN(clipMaxX, (int)ceilf(xRight - 0.5f) - 1);
 
-        for (int x = firstX; x <= lastX; ++x)
-        {
+        for (int x = firstX; x <= lastX; ++x){
             Vec2 p = {x + 0.5f, rowY};
 
-            // Pixel is inside by construction - only compute the weights (no inside test).
             float alpha = V2Cross(V2Sub(v2.screenPosition, p), V2Sub(v3.screenPosition, p)) * invArea;
             float beta = V2Cross(V2Sub(v3.screenPosition, p), V2Sub(v1.screenPosition, p)) * invArea;
             float gamma = 1.f - alpha - beta;
@@ -637,7 +602,7 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
                     float normalLengthSquared = V3Dot(normal, normal);
                     if (normalLengthSquared < EPSILON * EPSILON)
                     {
-                        continue; // Skip this pixel if the normal is too small
+                        continue;
                     }
                     else
                     {
@@ -661,7 +626,7 @@ static void RasterizeTriangle(Renderer *renderer, Scene *scene, Material materia
                 }
                 if (renderer->settings->fogEnabled)
                 {
-                    // World position of this pixel (perspective-correct), then its distance from the camera
+                    // World position of this pixel, then its distance from the camera
                     Vec3 fogPosition = V3Add(V3Add(V3MulS(positionsWorld[0], alpha * v1.invW), V3MulS(positionsWorld[1], beta * v2.invW)), V3MulS(positionsWorld[2], gamma * v3.invW));
                     fogPosition = V3MulS(fogPosition, 1.0f / denominator);
                     Vec3 toCamera = V3Sub(fogPosition, cameraPosition);
@@ -703,7 +668,7 @@ static void LineDraw(Renderer *renderer, int x0, int y0, int x1, int y1, Vec4 co
     }
 }
 
-// A square of 3x3 *screen* pixels centered on (x, y). With SSAA N that's (3N)x(3N) samples,
+// A square of 3x3 pixels centered on (x, y). With SSAA N that's (3N)x(3N) samples,
 // so after downsampling it is still 3x3 on screen.
 static void Draw3x3Square(Renderer *renderer, int x, int y, Vec4 colour)
 {
@@ -729,12 +694,6 @@ static void CameraDraw(Renderer *renderer, int x, int y, Vec4 colour)
     Draw3x3Square(renderer, x, y - step, colour);
 }
 
-// 3D Liang-Barsky: clip the segment a->b to the unit cube -1 <= x,y,z <= 1.
-// Done in clip space, BEFORE dividing by w (tutorial 4, slide 21): the cube is then -w <= x,y,z <= w,
-// which also handles points behind the camera correctly (w < 0 there - dividing first would flip them).
-// Each wall is written as a "distance" d that is >= 0 inside: w+x, w-x, w+y, w-y, w+z, w-z.
-// Along the line d(alpha) = d1 + alpha*(d2 - d1), so it hits the wall at alpha = d1 / (d1 - d2).
-// Returns false if no part of the segment is inside.
 static bool ClipLine(Vec4 a, Vec4 b, Vec4 *outA, Vec4 *outB)
 {
     float da[6] = {a.w + a.x, a.w - a.x, a.w + a.y, a.w - a.y, a.w + a.z, a.w - a.z};
@@ -767,7 +726,7 @@ static void DrawLineClipped(Renderer *renderer, Vec4 aClip, Vec4 bClip, Mat4 fro
     Vec4 a, b;
     if (!ClipLine(aClip, bClip, &a, &b))
         return;
-    if (a.w < EPSILON || b.w < EPSILON) // can't happen after clipping (inside the cube w > 0), just a safety net
+    if (a.w < EPSILON || b.w < EPSILON) 
         return;
     Vec2 sa = mapToScreenRange((Vec3){a.x / a.w, a.y / a.w, a.z / a.w}, fromCameraToScreen, camera, settings);
     Vec2 sb = mapToScreenRange((Vec3){b.x / b.w, b.y / b.w, b.z / b.w}, fromCameraToScreen, camera, settings);
@@ -791,7 +750,7 @@ static Mat3 NormalMatrix(Mat4 m)
 
 //--------------------------------------Actually Rendering the Scene------------------------------------
 
-// (Re)allocate the sample color + depth buffers when the window size or the SSAA factor changed
+// Reallocate the sample color + depth buffers when the window size or the SSAA factor changed
 static void EnsureSampleBuffers(Renderer *renderer)
 {
     int n = SsaaFactor(renderer->settings);
@@ -1052,8 +1011,7 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
     // Draw active light source
     int lightCount = arrlen(scene->lights);
 
-    for (int i = 0; i < lightCount; ++i)
-    {
+    for (int i = 0; i < lightCount; ++i){
         LightSource *light = &scene->lights[i];
 
         if (light->hidden)
@@ -1082,13 +1040,11 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
 
         Vec4 lightColor;
 
-        if (i == scene->activeLightIndex)
-        {
+        if (i == scene->activeLightIndex){
             // Active light: yellow
             lightColor = (Vec4){1.f, 1.f, 0.f, 1.f};
         }
-        else
-        {
+        else{
             // Inactive lights: cyan
             lightColor = (Vec4){0.f, 1.f, 1.f, 1.f};
         }
@@ -1099,15 +1055,12 @@ static void RenderSceneSamples(Scene *scene, Renderer *renderer, double time)
             (int)lightPosition.y,
             lightColor);
     }
-    if (settings->showCameraWidgets)
-    {
-        for (int i = 0; i < arrlen(scene->cameras); i++)
-        {
+    if (settings->showCameraWidgets){
+        for (int i = 0; i < arrlen(scene->cameras); i++){
             if (i == scene->activeCameraIndex || scene->cameras[i].hidden)
                 continue; // skip self and hidden cameras
             Camera *camera_to_show = &scene->cameras[i];
-            if (!CameraBehind(camera_to_show->Position, fromWorldToCamera, camera->zBounds.y))
-            {
+            if (!CameraBehind(camera_to_show->Position, fromWorldToCamera, camera->zBounds.y)){
                 Vec3 camera_position_screen = worldToScreen(camera_to_show->Position, fromWorldToCamera, fromCameraToScreen);
                 Vec2 camera_position = mapToScreenRange(camera_position_screen, fromCameraToScreen, camera, settings);
                 CameraDraw(renderer, camera_position.x, camera_position.y, white);
